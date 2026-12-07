@@ -1,0 +1,69 @@
+/* User-agent stylesheet: default styles for HTML elements.
+   Values follow the HTML Standard's Rendering section,
+   https://html.spec.whatwg.org/multipage/rendering.html (a subset). */
+
+html, body, address, blockquote, center, div, figure, figcaption, footer, form, header, hr,
+legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6,
+hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup {
+  display: block;
+}
+li { display: list-item; }
+table { display: table; }
+caption { display: table-caption; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; }
+tbody { display: table-row-group; }
+tfoot { display: table-footer-group; }
+tr { display: table-row; }
+td, th { display: table-cell; }
+
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style,
+template, title, dialog, [hidden] {
+  display: none;
+}
+dialog[open] { display: block; }
+
+body { margin: 8px; }
+p, blockquote, figure, dl, ol, ul, menu, dir, pre, listing, xmp, plaintext {
+  margin-top: 1em;
+  margin-bottom: 1em;
+}
+blockquote, figure { margin-left: 40px; margin-right: 40px; }
+dd { margin-left: 40px; }
+ol, ul, menu, dir { padding-left: 40px; }
+ol ol, ol ul, ul ol, ul ul, menu ul, ul menu { margin-top: 0; margin-bottom: 0; }
+
+h1 { margin-top: 0.67em; margin-bottom: 0.67em; font-size: 2em; }
+h2 { margin-top: 0.83em; margin-bottom: 0.83em; font-size: 1.5em; }
+h3 { margin-top: 1em; margin-bottom: 1em; font-size: 1.17em; }
+h4 { margin-top: 1.33em; margin-bottom: 1.33em; font-size: 1em; }
+h5 { margin-top: 1.67em; margin-bottom: 1.67em; font-size: 0.83em; }
+h6 { margin-top: 2.33em; margin-bottom: 2.33em; font-size: 0.67em; }
+h1, h2, h3, h4, h5, h6, th { font-weight: bold; }
+
+address, cite, dfn, em, i, var { font-style: italic; }
+b, strong { font-weight: bolder; }
+small, sub, sup { font-size: smaller; }
+big { font-size: larger; }
+code, kbd, pre, samp, tt, listing, xmp, plaintext { font-family: monospace; }
+
+:link { color: #0000ee; }
+:visited { color: #551a8b; }
+mark { background-color: yellow; color: black; }
+
+center, th { text-align: center; }
+td, th { padding: 1px; }
+
+hr {
+  color: gray;
+  border-style: inset;
+  border-width: 1px;
+  margin: 0.5em auto;
+}
+fieldset {
+  margin-left: 2px;
+  margin-right: 2px;
+  border: 2px groove rgb(192, 192, 192);
+  padding: 0.35em 0.75em 0.625em;
+}

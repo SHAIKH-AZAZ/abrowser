@@ -1,0 +1,317 @@
+//! Selectors: parse a Selectors Level 3 subset and match it against the arena DOM.
+//! The equivalent of Blink's `CSSSelectorParser` + `SelectorChecker`.
+//!
+//! Anything unsupported (pseudo-elements, functional pseudo-classes, namespaces) makes the
+//! whole selector list invalid, so its rule is dropped, as the spec requires. Loosening it
+//! instead would turn `a:hover { color: red }` into `a { color: red }`.
+
+use cssparser::{ParseError, Parser, Token};
+use dom::{DOCUMENT, Document, NodeId};
+
+type Result<T> = std::result::Result<T, ParseError<()>>;
+
+/// One complex selector, e.g. `ul > li.item a`.
+#[derive(Debug, Clone)]
+pub struct Selector {
+    /// Left to right. `combinators[i]` joins `compounds[i]` and `compounds[i + 1]`.
+    compounds: Vec<Compound>,
+    combinators: Vec<Combinator>,
+    /// Packed (ids, classes, types): compare as a plain number.
+    pub specificity: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Compound {
+    /// Lower-cased tag name; `None` for `*` or no type selector.
+    tag: Option<String>,
+    simple: Vec<Simple>,
+}
+
+#[derive(Debug, Clone)]
+enum Simple {
+    Id(String),
+    Class(String),
+    Attr {
+        name: String,
+        op: AttrOp,
+        value: String,
+    },
+    AnyLink,
+    Root,
+    FirstChild,
+    LastChild,
+    OnlyChild,
+    Empty,
+    /// Valid pseudo-classes that never match a static, unvisited page (`:hover`, `:visited`...).
+    Never,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AttrOp {
+    Exists,
+    Equals,
+    Includes,
+    DashMatch,
+    Prefix,
+    Suffix,
+    Substring,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Combinator {
+    Descendant,
+    Child,
+    NextSibling,
+    SubsequentSibling,
+}
+
+/// Parse a comma-separated selector list. Any invalid part invalidates the whole list.
+pub fn parse_list(input: &mut Parser) -> Result<Vec<Selector>> {
+    input.parse_comma_separated(parse_complex)
+}
+
+fn parse_complex(input: &mut Parser) -> Result<Selector> {
+    let mut compounds = vec![parse_compound(input)?];
+    let mut combinators = Vec::new();
+    loop {
+        let mut combinator = None;
+        let mut saw_space = false;
+        loop {
+            let state = input.state();
+            match input.next_including_whitespace().cloned() {
+                Err(_) => {
+                    let specificity = compounds.iter().map(Compound::specificity).sum();
+                    return Ok(Selector {
+                        compounds,
+                        combinators,
+                        specificity,
+                    });
+                }
+                Ok(Token::WhiteSpace(_)) => saw_space = true,
+                Ok(Token::Delim('>')) => combinator = Some(Combinator::Child),
+                Ok(Token::Delim('+')) => combinator = Some(Combinator::NextSibling),
+                Ok(Token::Delim('~')) => combinator = Some(Combinator::SubsequentSibling),
+                Ok(_) => {
+                    input.reset(&state);
+                    break;
+                }
+            }
+            if combinator.is_some() {
+                break;
+            }
+        }
+        combinators.push(match combinator {
+            Some(c) => c,
+            None if saw_space => Combinator::Descendant,
+            None => return Err(ParseError::unexpected_token()),
+        });
+        compounds.push(parse_compound(input)?);
+    }
+}
+
+fn parse_compound(input: &mut Parser) -> Result<Compound> {
+    input.skip_whitespace();
+    let mut compound = Compound::default();
+    let state = input.state();
+    let mut empty = match input.next_including_whitespace().cloned() {
+        Ok(Token::Ident(name)) => {
+            compound.tag = Some(name.to_ascii_lowercase());
+            false
+        }
+        Ok(Token::Delim('*')) => false,
+        _ => {
+            input.reset(&state);
+            true
+        }
+    };
+
+    loop {
+        let state = input.state();
+        let simple = match input.next_including_whitespace().cloned() {
+            Ok(Token::IDHash(id)) => Simple::Id(id.to_string()),
+            Ok(Token::Delim('.')) => match input.next_including_whitespace()?.clone() {
+                Token::Ident(class) => Simple::Class(class.to_string()),
+                _ => return Err(ParseError::unexpected_token()),
+            },
+            Ok(Token::SquareBracketBlock) => input.parse_nested_block(parse_attr)?,
+            Ok(Token::Colon) => match input.next_including_whitespace()?.clone() {
+                Token::Ident(name) => pseudo_class(&name).ok_or(ParseError::custom(()))?,
+                // `::pseudo-element`, `:not(...)` etc.: unsupported, drop the rule.
+                _ => return Err(ParseError::unexpected_token()),
+            },
+            _ => {
+                input.reset(&state);
+                break;
+            }
+        };
+        compound.simple.push(simple);
+        empty = false;
+    }
+    if empty {
+        return Err(ParseError::unexpected_token());
+    }
+    Ok(compound)
+}
+
+fn parse_attr(input: &mut Parser) -> Result<Simple> {
+    let name = input.expect_ident()?.to_ascii_lowercase();
+    if input.is_exhausted() {
+        return Ok(Simple::Attr {
+            name,
+            op: AttrOp::Exists,
+            value: String::new(),
+        });
+    }
+    let op = match input.next()?.clone() {
+        Token::Delim('=') => AttrOp::Equals,
+        Token::IncludeMatch => AttrOp::Includes,
+        Token::DashMatch => AttrOp::DashMatch,
+        Token::PrefixMatch => AttrOp::Prefix,
+        Token::SuffixMatch => AttrOp::Suffix,
+        Token::SubstringMatch => AttrOp::Substring,
+        _ => return Err(ParseError::unexpected_token()),
+    };
+    let value = input.expect_ident_or_string()?.to_string();
+    // TODO(spec): the `i` / `s` case-sensitivity flags.
+    input.expect_exhausted()?;
+    Ok(Simple::Attr { name, op, value })
+}
+
+fn pseudo_class(name: &str) -> Option<Simple> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "link" | "any-link" => Simple::AnyLink,
+        "root" => Simple::Root,
+        "first-child" => Simple::FirstChild,
+        "last-child" => Simple::LastChild,
+        "only-child" => Simple::OnlyChild,
+        "empty" => Simple::Empty,
+        "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "target" => {
+            Simple::Never
+        }
+        _ => return None,
+    })
+}
+
+impl Compound {
+    fn specificity(&self) -> u32 {
+        let types = u32::from(self.tag.is_some());
+        self.simple
+            .iter()
+            .map(|s| match s {
+                Simple::Id(_) => 1 << 20,
+                _ => 1 << 10,
+            })
+            .sum::<u32>()
+            + types
+    }
+
+    fn matches(&self, doc: &Document, el: NodeId) -> bool {
+        let Some((name, _)) = doc.element(el) else {
+            return false;
+        };
+        if self.tag.as_ref().is_some_and(|tag| &*name.local != tag) {
+            return false;
+        }
+        self.simple.iter().all(|simple| match simple {
+            Simple::Id(id) => doc.attr(el, "id") == Some(id),
+            Simple::Class(class) => doc
+                .attr(el, "class")
+                .is_some_and(|v| v.split_ascii_whitespace().any(|c| c == class)),
+            Simple::Attr { name, op, value } => {
+                doc.attr(el, name).is_some_and(|v| op.matches(v, value))
+            }
+            Simple::AnyLink => {
+                matches!(&*name.local, "a" | "area") && doc.attr(el, "href").is_some()
+            }
+            Simple::Root => doc.nodes[el].parent == Some(DOCUMENT),
+            Simple::FirstChild => prev_elements(doc, el).next().is_none(),
+            Simple::LastChild => next_elements(doc, el).next().is_none(),
+            Simple::OnlyChild => {
+                prev_elements(doc, el).next().is_none() && next_elements(doc, el).next().is_none()
+            }
+            Simple::Empty => doc.nodes[el]
+                .children
+                .iter()
+                .all(|&c| matches!(doc.nodes[c].data, dom::NodeData::Comment(_))),
+            Simple::Never => false,
+        })
+    }
+}
+
+impl AttrOp {
+    fn matches(self, actual: &str, value: &str) -> bool {
+        match self {
+            AttrOp::Exists => true,
+            AttrOp::Equals => actual == value,
+            AttrOp::Includes => actual.split_ascii_whitespace().any(|w| w == value),
+            AttrOp::DashMatch => {
+                actual == value
+                    || actual
+                        .strip_prefix(value)
+                        .is_some_and(|rest| rest.starts_with('-'))
+            }
+            // Empty values never match for these three.
+            AttrOp::Prefix => !value.is_empty() && actual.starts_with(value),
+            AttrOp::Suffix => !value.is_empty() && actual.ends_with(value),
+            AttrOp::Substring => !value.is_empty() && actual.contains(value),
+        }
+    }
+}
+
+impl Selector {
+    pub fn matches(&self, doc: &Document, el: NodeId) -> bool {
+        self.matches_at(doc, self.compounds.len() - 1, el)
+    }
+
+    /// Right-to-left: does `compounds[i]` match `el`, with everything left of it matching too?
+    fn matches_at(&self, doc: &Document, i: usize, el: NodeId) -> bool {
+        if !self.compounds[i].matches(doc, el) {
+            return false;
+        }
+        if i == 0 {
+            return true;
+        }
+        let rest = |n: NodeId| self.matches_at(doc, i - 1, n);
+        match self.combinators[i - 1] {
+            Combinator::Child => doc.parent_element(el).is_some_and(rest),
+            Combinator::Descendant => {
+                std::iter::successors(doc.parent_element(el), |&p| doc.parent_element(p)).any(rest)
+            }
+            Combinator::NextSibling => prev_elements(doc, el).next().is_some_and(rest),
+            Combinator::SubsequentSibling => prev_elements(doc, el).any(rest),
+        }
+    }
+}
+
+/// Element siblings before `el`, nearest first.
+fn prev_elements(doc: &Document, el: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let (siblings, index) = siblings(doc, el);
+    siblings[..index]
+        .iter()
+        .rev()
+        .copied()
+        .filter(|&s| doc.element(s).is_some())
+}
+
+/// Element siblings after `el`, nearest first.
+fn next_elements(doc: &Document, el: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    let (siblings, index) = siblings(doc, el);
+    siblings
+        .get(index + 1..)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|&s| doc.element(s).is_some())
+}
+
+/// `el`'s parent's children and `el`'s index among them (empty for a detached node).
+fn siblings(doc: &Document, el: NodeId) -> (&[NodeId], usize) {
+    let Some(parent) = doc.nodes[el].parent else {
+        return (&[], 0);
+    };
+    let children = &doc.nodes[parent].children;
+    (
+        children,
+        children.iter().position(|&c| c == el).unwrap_or(0),
+    )
+}

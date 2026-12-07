@@ -1,0 +1,35 @@
+| <html>
+|   display: block
+|   background-color: rgb(238, 238, 238)
+|   <head>
+|     display: none
+|     <meta>
+|       display: none
+|     <link>
+|       display: none
+|     <meta>
+|       display: none
+|     <title>
+|       display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     font-family: system-ui, sans-serif
+|     line-height: 1.6
+|     text-align: center
+|     margin-top: auto
+|     padding-top: 25vh
+|     margin-right: auto
+|     padding-right: 32px
+|     margin-bottom: auto
+|     padding-bottom: 32px
+|     margin-left: auto
+|     padding-left: 32px
+|     max-width: 416px
+|     <p>
+|       display: block
+|       margin-top: 16px
+|       margin-bottom: 16px
+|     <script>
+|       display: none

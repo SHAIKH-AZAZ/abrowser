@@ -1,0 +1,121 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     "
+"
+|     <link>
+|       href="cascade-linked.css"
+|       rel="stylesheet"
+|     "
+"
+|     <style>
+|       "
+/* Specificity: id beats class beats type, whatever the order. */
+#hero { color: red; }
+.lead { color: green; }
+p { color: blue; }
+/* !important beats inline style. */
+.loud { color: purple !important; }
+/* An unsupported selector drops its whole rule: nothing turns orange. */
+p:hover, p::before { color: orange; }
+/* A pseudo-class that never matches keeps the rest of its list. */
+p:visited, .kept { font-weight: lighter; }
+/* At-rules are skipped for now: nothing turns pink. */
+@media (min-width: 1px) { p { color: pink; } }
+/* Invalid declarations are dropped; their neighbours stay. */
+.box {
+  width: banana;
+  margin: 1px 2px 3px;
+  padding: 1em 2em;
+  border: 2px solid;
+  border-left-color: red;
+  border-right-color: unset;
+  height: 50%;
+  color: hsl(120, 100%, 25%);
+  background: light-dark(#eee, #222);
+}
+.child {
+  margin-left: inherit;
+  border-top: thick dotted currentColor;
+  font-size: 2rem;
+  line-height: 150%;
+}
+html { font-size: 20px; }
+"
+|     "
+"
+|     <style>
+|       media="print"
+|       "p { color: pink; }"
+|     "
+"
+|     <link>
+|       href="cascade-linked.css"
+|       rel="alternate stylesheet"
+|     "
+"
+|   "
+"
+|   <body>
+|     "
+"
+|     <p>
+|       class="lead"
+|       id="hero"
+|       "id wins"
+|     "
+"
+|     <p>
+|       class="lead"
+|       "class wins"
+|     "
+"
+|     <p>
+|       class="loud"
+|       style="color: teal"
+|       "important beats inline"
+|     "
+"
+|     <p>
+|       style="color: teal; font: italic bold 12px/2 Georgia, 'Times New Roman', serif"
+|       "inline"
+|     "
+"
+|     <div>
+|       class="kept"
+|       "kept"
+|     "
+"
+|     <div>
+|       class="box"
+|       <span>
+|         class="child"
+|         "child"
+|     "
+"
+|     <ul>
+|       <li>
+|         "one"
+|         <ul>
+|           <li>
+|             "nested"
+|     "
+"
+|     <h1>
+|       "Heading "
+|       <b>
+|         "bold"
+|       " "
+|       <small>
+|         "small"
+|       " "
+|       <a>
+|         href="/x"
+|         "link"
+|       " "
+|       <a>
+|         "no href"
+|     "
+
+
+"

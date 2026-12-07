@@ -1,0 +1,4 @@
+/* Linked before the <style> element, so equal-specificity rules there win. */
+body { background-color: #fafafa; }
+.lead { color: black; }
+h1 { color: gray; text-align: center; }

@@ -3,7 +3,7 @@
 Rebuild Chromium's architecture in Rust, one pipeline stage at a time. Every phase ends runnable.
 Static pages first; no JavaScript until rendering is right.
 
-**Status:** phases 0-1 done (window; `net` + `dom`, `rustbrowser --dump-dom <url>`, DOM snapshots in `tests/pages/*.dom`). Next: phase 2, style.
+**Status:** phases 0-2 done: window; `net` + `dom` (`--dump-dom <url>`); `style` (`--dump-style <url>`). Snapshots per stage in `tests/pages/*.{dom,style}`. Next: phase 3, layout.
 
 ## Workspace (crates named after Chromium components)
 
@@ -26,8 +26,8 @@ Crates are added when their phase starts. `js`, `ipc`, `compositor` come later s
 |---|---|---|---|---|
 | 0 | Setup (2 days) | Workspace, CI (fmt, clippy, test), `winit` + `softbuffer` window filled with one colour | - | Window opens |
 | 1 | Net + DOM (wk 1) | `net::fetch` with `ureq` (http/https/file). `dom`: arena tree (`Vec<Node>` + `NodeId`) from an html5ever `TreeSink` | `core/html/parser/`, `core/dom/` | DOM dump of fixtures matches snapshots |
-| 2 | Style (wk 2) | `<style>` / `<link>` via `cssparser`, UA sheet ported from Blink `html.css`, `selectors` matching, specificity, cascade, inheritance. Properties: display, color, background, font-*, margin, padding, border, width, height | `core/css/resolver/`, `core/html/resources/html.css` | Computed-style dumps pass |
-| 3 | Layout (wk 3-4) | Box tree (skip `display:none`, anonymous blocks), block flow, inline flow with `cosmic-text` shaping and line breaking | `core/layout/block_layout_algorithm.cc`, `core/layout/inline/` | Layout-tree snapshots pass (`insta`) |
+| 2 | Style (wk 2) | `<style>` / `<link>` via `cssparser`, UA sheet written from the HTML Standard's Rendering section (Blink's `html.css` is LGPL-2, from KHTML), own selector matcher (Blink's `SelectorChecker`; `selectors` crate revisited with Stylo in phase 5), specificity, cascade, inheritance. Properties: display, color, background, font-*, line-height, text-align, margin, padding, border, width, height, max-width | `core/css/resolver/`, `core/css/selector_checker.cc` | Computed-style dumps pass |
+| 3 | Layout (wk 3-4) | Box tree (skip `display:none`, anonymous blocks), block flow, inline flow with `cosmic-text` shaping and line breaking | `core/layout/block_layout_algorithm.cc`, `core/layout/inline/` | `.layout` snapshots pass |
 | 4 | Paint + shell (wk 5) | Display list (Rect, Border, Text) -> `tiny-skia` -> `softbuffer`. URL from CLI, then URL bar. Scroll, link hit-testing | `core/paint/`, `cc/paint/` | **Milestone 1:** example.com + fixtures render; PNG snapshots pass |
 | 5 | Real CSS (wk 6-12) | Flex/grid via `taffy`, images, margin collapsing, `position`, `overflow`, web fonts, history. Decide own style engine vs Stylo | `core/layout/flex/`, `core/layout/grid/` | Simple real sites look right |
 | 6 | JavaScript (wk 12-20) | `rusty_v8` isolate per page; bindings for console, getElementById, querySelector, textContent, addEventListener, setTimeout; spec event loop; dirty bits for re-style/re-layout | `bindings/`, `core/dom/events/`, `platform/scheduler/` | JS todo-app fixture works |

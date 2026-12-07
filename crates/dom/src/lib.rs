@@ -57,6 +57,53 @@ pub fn parse(html: &str) -> Document {
 }
 
 impl Document {
+    /// Name and attributes, if `id` is an element.
+    pub fn element(&self, id: NodeId) -> Option<(&QualName, &[Attribute])> {
+        match &self.nodes[id].data {
+            NodeData::Element { name, attrs, .. } => Some((name, attrs)),
+            _ => None,
+        }
+    }
+
+    /// Local name, if `id` is an element.
+    pub fn tag(&self, id: NodeId) -> Option<&str> {
+        self.element(id).map(|(name, _)| &*name.local)
+    }
+
+    /// Value of attribute `name` (no namespace) on element `id`.
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        let (_, attrs) = self.element(id)?;
+        attrs
+            .iter()
+            .find(|a| a.name.ns == ns!() && &*a.name.local == name)
+            .map(|a| &*a.value)
+    }
+
+    /// Parent, if it is an element.
+    pub fn parent_element(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[id].parent.filter(|&p| self.element(p).is_some())
+    }
+
+    /// `id` and everything under it, in tree order. Template contents are not included.
+    pub fn descendants(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut stack = vec![id];
+        std::iter::from_fn(move || {
+            let next = stack.pop()?;
+            stack.extend(self.nodes[next].children.iter().rev());
+            Some(next)
+        })
+    }
+
+    /// Concatenated text of all text nodes under `id`.
+    pub fn text_content(&self, id: NodeId) -> String {
+        self.descendants(id)
+            .filter_map(|n| match &self.nodes[n].data {
+                NodeData::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The tree in html5lib-tests tree-construction format, as Chromium's parser tests use.
     pub fn dump(&self) -> String {
         let mut out = String::new();

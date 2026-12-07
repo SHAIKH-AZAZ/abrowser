@@ -1,0 +1,36 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|   <body>
+|     display: block
+|     margin-top: 8px
+|     margin-right: 8px
+|     margin-bottom: 8px
+|     margin-left: 8px
+|     <p>
+|       display: block
+|       margin-top: 16px
+|       margin-bottom: 16px
+|       <b>
+|         font-weight: 700
+|         <i>
+|           font-style: italic
+|       <i>
+|         font-style: italic
+|     <table>
+|       display: table
+|       <tbody>
+|         display: table-row-group
+|         <tr>
+|           display: table-row
+|           <td>
+|             display: table-cell
+|             padding-top: 1px
+|             padding-right: 1px
+|             padding-bottom: 1px
+|             padding-left: 1px
+|     <template>
+|       display: none
+|     <svg>
+|       <circle>

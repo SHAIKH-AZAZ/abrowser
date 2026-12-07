@@ -59,16 +59,30 @@ impl ApplicationHandler for Shell {
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--dump-dom") {
+    if let Some(stage @ ("--dump-dom" | "--dump-style")) = args.next().as_deref() {
         let url = args
             .next()
-            .ok_or("usage: rustbrowser --dump-dom <url or path>")?;
-        // TODO(spec): encoding sniffing; UTF-8 assumed for now.
-        let html = String::from_utf8_lossy(&net::fetch(&url)?).into_owned();
-        print!("{}", dom::parse(&html).dump());
+            .ok_or("usage: rustbrowser --dump-dom|--dump-style <url or path>")?;
+        let doc = dom::parse(&fetch_text(&url)?);
+        if stage == "--dump-dom" {
+            print!("{}", doc.dump());
+        } else {
+            let sheets = style::author_sheets(&doc, |href| {
+                let css_url = net::resolve(&url, href)?;
+                fetch_text(&css_url)
+                    .inspect_err(|e| eprintln!("stylesheet {css_url}: {e}"))
+                    .ok()
+            });
+            print!("{}", style::dump(&doc, &style::compute(&doc, &sheets)));
+        }
         return Ok(());
     }
 
     EventLoop::new()?.run_app(&mut Shell::default())?;
     Ok(())
+}
+
+/// Fetch a resource as text. TODO(spec): encoding sniffing; UTF-8 assumed for now.
+fn fetch_text(url: &str) -> Result<String, net::Error> {
+    Ok(String::from_utf8_lossy(&net::fetch(url)?).into_owned())
 }

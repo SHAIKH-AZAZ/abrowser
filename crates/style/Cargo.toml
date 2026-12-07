@@ -1,0 +1,11 @@
+# blink/core/css: stylesheets, selector matching, cascade, computed style.
+[package]
+name = "style"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dom = { path = "../dom" }
+cssparser = "0.38"
+cssparser-color = "0.6"

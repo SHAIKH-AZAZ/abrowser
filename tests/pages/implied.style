@@ -1,0 +1,29 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|     <title>
+|       display: none
+|   <body>
+|     display: block
+|     margin-top: 8px
+|     margin-right: 8px
+|     margin-bottom: 8px
+|     margin-left: 8px
+|     <p>
+|       display: block
+|       margin-top: 16px
+|       margin-bottom: 16px
+|     <p>
+|       display: block
+|       margin-top: 16px
+|       margin-bottom: 16px
+|     <ul>
+|       display: block
+|       margin-top: 16px
+|       margin-bottom: 16px
+|       padding-left: 40px
+|       <li>
+|         display: list-item
+|       <li>
+|         display: list-item

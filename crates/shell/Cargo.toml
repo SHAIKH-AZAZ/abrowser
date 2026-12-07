@@ -12,3 +12,5 @@ path = "src/main.rs"
 [dependencies]
 winit = "0.30"
 softbuffer = "0.4"
+net = { path = "../net" }
+dom = { path = "../dom" }

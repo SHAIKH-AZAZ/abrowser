@@ -3,6 +3,8 @@
 Rebuild Chromium's architecture in Rust, one pipeline stage at a time. Every phase ends runnable.
 Static pages first; no JavaScript until rendering is right.
 
+**Status:** phases 0-1 done (window; `net` + `dom`, `rustbrowser --dump-dom <url>`, DOM snapshots in `tests/pages/*.dom`). Next: phase 2, style.
+
 ## Workspace (crates named after Chromium components)
 
 ```

@@ -1,0 +1,38 @@
+| <!DOCTYPE html>
+| <html>
+|   lang="en"
+|   <head>
+|     "
+"
+|     <meta>
+|       charset="utf-8"
+|     "
+"
+|     <title>
+|       "Basic page"
+|     "
+"
+|   "
+"
+|   <body>
+|     "
+"
+|     <h1>
+|       class="title"
+|       id="top"
+|       "Hello, rustBrowser"
+|     "
+"
+|     <p>
+|       "A "
+|       <a>
+|         href="https://example.com"
+|         "link"
+|       " & an entity."
+|     "
+"
+|     <!--  a comment  -->
+|     "
+
+
+"

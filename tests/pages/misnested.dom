@@ -1,0 +1,23 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <b>
+|         <i>
+|           "bold-italic"
+|       <i>
+|         "italic"
+|     "ab"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "cell"
+|     <template>
+|       content
+|         <span>
+|           "t"
+|     <svg svg>
+|       <svg circle>
+|         r="1"

@@ -57,9 +57,18 @@ impl ApplicationHandler for Shell {
     }
 }
 
-fn main() {
-    let event_loop = EventLoop::new().expect("create event loop");
-    event_loop
-        .run_app(&mut Shell::default())
-        .expect("run event loop");
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--dump-dom") {
+        let url = args
+            .next()
+            .ok_or("usage: rustbrowser --dump-dom <url or path>")?;
+        // TODO(spec): encoding sniffing; UTF-8 assumed for now.
+        let html = String::from_utf8_lossy(&net::fetch(&url)?).into_owned();
+        print!("{}", dom::parse(&html).dump());
+        return Ok(());
+    }
+
+    EventLoop::new()?.run_app(&mut Shell::default())?;
+    Ok(())
 }

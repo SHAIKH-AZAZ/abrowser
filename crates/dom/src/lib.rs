@@ -1,0 +1,338 @@
+//! blink/core/html/parser + core/dom: parse HTML into an arena DOM tree.
+//!
+//! html5ever runs the spec tokenizer and tree builder; [`Sink`] is our `TreeSink`,
+//! the equivalent of Blink's `HTMLConstructionSite`, building nodes into [`Document::nodes`].
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::{Attribute, ExpandedName, QualName, ns, parse_document};
+
+/// Index into [`Document::nodes`].
+pub type NodeId = usize;
+
+/// The document node is always `nodes[0]`.
+pub const DOCUMENT: NodeId = 0;
+
+#[derive(Debug)]
+pub struct Node {
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+    pub data: NodeData,
+}
+
+#[derive(Debug)]
+pub enum NodeData {
+    Document,
+    Doctype {
+        name: String,
+        public_id: String,
+        system_id: String,
+    },
+    Element {
+        name: QualName,
+        attrs: Vec<Attribute>,
+        /// For `<template>`: the fragment holding its contents.
+        template_contents: Option<NodeId>,
+    },
+    Text(String),
+    Comment(String),
+    /// A `<template>`'s contents. Not attached to the main tree.
+    Fragment,
+}
+
+#[derive(Debug)]
+pub struct Document {
+    pub nodes: Vec<Node>,
+    pub quirks_mode: QuirksMode,
+}
+
+/// Parse a whole HTML document.
+pub fn parse(html: &str) -> Document {
+    parse_document(Sink::default(), Default::default()).one(html)
+}
+
+impl Document {
+    /// The tree in html5lib-tests tree-construction format, as Chromium's parser tests use.
+    pub fn dump(&self) -> String {
+        let mut out = String::new();
+        for &child in &self.nodes[DOCUMENT].children {
+            self.dump_node(child, 0, &mut out);
+        }
+        out
+    }
+
+    fn dump_node(&self, id: NodeId, depth: usize, out: &mut String) {
+        let pad = "  ".repeat(depth);
+        match &self.nodes[id].data {
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => {
+                if public_id.is_empty() && system_id.is_empty() {
+                    writeln!(out, "| {pad}<!DOCTYPE {name}>")
+                } else {
+                    writeln!(
+                        out,
+                        "| {pad}<!DOCTYPE {name} \"{public_id}\" \"{system_id}\">"
+                    )
+                }
+            }
+            NodeData::Element {
+                name,
+                attrs,
+                template_contents,
+            } => {
+                let prefix = if name.ns == ns!(svg) {
+                    "svg "
+                } else if name.ns == ns!(mathml) {
+                    "math "
+                } else {
+                    ""
+                };
+                writeln!(out, "| {pad}<{prefix}{}>", name.local).unwrap();
+                let mut attrs: Vec<_> = attrs
+                    .iter()
+                    .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                    .collect();
+                attrs.sort();
+                for (key, value) in attrs {
+                    writeln!(out, "| {pad}  {key}=\"{value}\"").unwrap();
+                }
+                if let Some(contents) = *template_contents {
+                    writeln!(out, "| {pad}  content").unwrap();
+                    for &child in &self.nodes[contents].children {
+                        self.dump_node(child, depth + 2, out);
+                    }
+                }
+                Ok(())
+            }
+            NodeData::Text(text) => writeln!(out, "| {pad}\"{text}\""),
+            NodeData::Comment(text) => writeln!(out, "| {pad}<!-- {text} -->"),
+            NodeData::Document | NodeData::Fragment => Ok(()),
+        }
+        .unwrap();
+        for &child in &self.nodes[id].children {
+            self.dump_node(child, depth + 1, out);
+        }
+    }
+
+    fn push(&mut self, data: NodeData) -> NodeId {
+        self.nodes.push(Node {
+            parent: None,
+            children: Vec::new(),
+            data,
+        });
+        self.nodes.len() - 1
+    }
+
+    fn detach(&mut self, id: NodeId) {
+        if let Some(parent) = self.nodes[id].parent.take() {
+            self.nodes[parent].children.retain(|&c| c != id);
+        }
+    }
+
+    /// Index of `before` among `parent`'s children, or the end.
+    fn index_in(&self, parent: NodeId, before: Option<NodeId>) -> usize {
+        let children = &self.nodes[parent].children;
+        before
+            .and_then(|b| children.iter().position(|&c| c == b))
+            .unwrap_or(children.len())
+    }
+
+    /// Insert into `parent` before `before` (or at the end). Text merges into a preceding
+    /// text node, as the spec's "insert a character" requires.
+    fn insert(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeOrText<Handle>) {
+        let id = match child {
+            NodeOrText::AppendNode(handle) => {
+                self.detach(handle.id);
+                handle.id
+            }
+            NodeOrText::AppendText(text) => {
+                let index = self.index_in(parent, before);
+                if let Some(prev) = index.checked_sub(1).map(|i| self.nodes[parent].children[i])
+                    && let NodeData::Text(existing) = &mut self.nodes[prev].data
+                {
+                    existing.push_str(&text);
+                    return;
+                }
+                self.push(NodeData::Text(text.to_string()))
+            }
+        };
+        let index = self.index_in(parent, before);
+        self.nodes[id].parent = Some(parent);
+        self.nodes[parent].children.insert(index, id);
+    }
+}
+
+/// html5ever's handle to a node. Elements carry their name so `elem_name` can lend it
+/// without borrowing the `RefCell`.
+#[derive(Clone)]
+struct Handle {
+    id: NodeId,
+    name: Option<Rc<QualName>>,
+}
+
+impl Handle {
+    fn node(id: NodeId) -> Self {
+        Handle { id, name: None }
+    }
+}
+
+struct Sink {
+    doc: RefCell<Document>,
+}
+
+impl Default for Sink {
+    fn default() -> Self {
+        let mut doc = Document {
+            nodes: Vec::new(),
+            quirks_mode: QuirksMode::NoQuirks,
+        };
+        doc.push(NodeData::Document);
+        Sink {
+            doc: RefCell::new(doc),
+        }
+    }
+}
+
+impl TreeSink for Sink {
+    type Handle = Handle;
+    type Output = Document;
+    type ElemName<'a> = ExpandedName<'a>;
+
+    fn finish(self) -> Document {
+        self.doc.into_inner()
+    }
+
+    // Browsers recover from parse errors silently; so do we.
+    fn parse_error(&self, _msg: Cow<'static, str>) {}
+
+    fn get_document(&self) -> Handle {
+        Handle::node(DOCUMENT)
+    }
+
+    fn elem_name<'a>(&'a self, target: &'a Handle) -> ExpandedName<'a> {
+        target
+            .name
+            .as_ref()
+            .expect("elem_name called on a non-element")
+            .expanded()
+    }
+
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        let mut doc = self.doc.borrow_mut();
+        let template_contents = flags.template.then(|| doc.push(NodeData::Fragment));
+        let id = doc.push(NodeData::Element {
+            name: name.clone(),
+            attrs,
+            template_contents,
+        });
+        Handle {
+            id,
+            name: Some(Rc::new(name)),
+        }
+    }
+
+    fn create_comment(&self, text: StrTendril) -> Handle {
+        Handle::node(
+            self.doc
+                .borrow_mut()
+                .push(NodeData::Comment(text.to_string())),
+        )
+    }
+
+    // Processing instructions exist only in XML; the HTML parser never makes one.
+    fn create_pi(&self, _target: StrTendril, data: StrTendril) -> Handle {
+        self.create_comment(data)
+    }
+
+    fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
+        self.doc.borrow_mut().insert(parent.id, None, child);
+    }
+
+    fn append_based_on_parent_node(
+        &self,
+        element: &Handle,
+        prev_element: &Handle,
+        child: NodeOrText<Handle>,
+    ) {
+        if self.doc.borrow().nodes[element.id].parent.is_some() {
+            self.append_before_sibling(element, child);
+        } else {
+            self.append(prev_element, child);
+        }
+    }
+
+    fn append_doctype_to_document(
+        &self,
+        name: StrTendril,
+        public_id: StrTendril,
+        system_id: StrTendril,
+    ) {
+        let mut doc = self.doc.borrow_mut();
+        let id = doc.push(NodeData::Doctype {
+            name: name.to_string(),
+            public_id: public_id.to_string(),
+            system_id: system_id.to_string(),
+        });
+        doc.insert(DOCUMENT, None, NodeOrText::AppendNode(Handle::node(id)));
+    }
+
+    fn get_template_contents(&self, target: &Handle) -> Handle {
+        match self.doc.borrow().nodes[target.id].data {
+            NodeData::Element {
+                template_contents: Some(id),
+                ..
+            } => Handle::node(id),
+            _ => panic!("get_template_contents called on a non-template"),
+        }
+    }
+
+    fn same_node(&self, x: &Handle, y: &Handle) -> bool {
+        x.id == y.id
+    }
+
+    fn set_quirks_mode(&self, mode: QuirksMode) {
+        self.doc.borrow_mut().quirks_mode = mode;
+    }
+
+    fn append_before_sibling(&self, sibling: &Handle, new_node: NodeOrText<Handle>) {
+        let mut doc = self.doc.borrow_mut();
+        let parent = doc.nodes[sibling.id]
+            .parent
+            .expect("append_before_sibling: sibling has no parent");
+        doc.insert(parent, Some(sibling.id), new_node);
+    }
+
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        if let NodeData::Element {
+            attrs: existing, ..
+        } = &mut self.doc.borrow_mut().nodes[target.id].data
+        {
+            for attr in attrs {
+                if !existing.iter().any(|e| e.name == attr.name) {
+                    existing.push(attr);
+                }
+            }
+        }
+    }
+
+    fn remove_from_parent(&self, target: &Handle) {
+        self.doc.borrow_mut().detach(target.id);
+    }
+
+    fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
+        let mut doc = self.doc.borrow_mut();
+        let children = std::mem::take(&mut doc.nodes[node.id].children);
+        for &child in &children {
+            doc.nodes[child].parent = Some(new_parent.id);
+        }
+        doc.nodes[new_parent.id].children.extend(children);
+    }
+}

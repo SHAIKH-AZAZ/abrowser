@@ -1,8 +1,14 @@
 //! Properties and their specified values: parsing a declaration into longhands.
 //! The equivalent of Blink's `css/properties/` + `CSSPropertyParser`.
 
+use std::sync::Arc;
+
 use cssparser::{ParseError, Parser, Token};
 use cssparser_color::{Color as CssColor, hsl_to_rgb, hwb_to_rgb};
+
+use crate::calc::{Calc, is_math_function};
+use crate::grid::{self, AutoFlow, GridLine, Track, TrackItem};
+use crate::vars;
 
 type Result<T> = std::result::Result<T, ParseError<()>>;
 
@@ -16,6 +22,23 @@ pub enum Side {
 
 pub const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
 pub const SIDE_NAMES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// Box corners, clockwise from the top left, as `border-radius` lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+pub const CORNERS: [Corner; 4] = [
+    Corner::TopLeft,
+    Corner::TopRight,
+    Corner::BottomRight,
+    Corner::BottomLeft,
+];
+const CORNER_NAMES: [&str; 4] = ["top-left", "top-right", "bottom-right", "bottom-left"];
 
 /// A longhand property. Shorthands expand into these at parse time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +64,52 @@ pub enum Prop {
     Width,
     Height,
     MaxWidth,
+    MinWidth,
+    MinHeight,
+    MaxHeight,
+    FlexDirection,
+    FlexWrap,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    JustifyContent,
+    AlignContent,
+    AlignItems,
+    AlignSelf,
+    JustifyItems,
+    JustifySelf,
+    RowGap,
+    ColumnGap,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridAutoColumns,
+    GridAutoRows,
+    GridAutoFlow,
+    GridRowStart,
+    GridRowEnd,
+    GridColumnStart,
+    GridColumnEnd,
+    Position,
+    Inset(Side),
+    ZIndex,
+    OverflowX,
+    OverflowY,
+    Opacity,
+    Visibility,
+    PointerEvents,
+    LetterSpacing,
+    TextTransform,
+    BorderRadius(Corner),
+    /// A custom property (`--name`): its name and value are in [`Value::Custom`].
+    Custom,
 }
 
 /// Inherited properties: an element starts with its parent's values for these.
-pub const INHERITED: [Prop; 10] = [
+pub const INHERITED: [Prop; 14] = [
+    Prop::Visibility,
+    Prop::PointerEvents,
+    Prop::LetterSpacing,
+    Prop::TextTransform,
     Prop::Color,
     Prop::FontFamily,
     Prop::FontSize,
@@ -89,7 +154,47 @@ impl Prop {
                 Prop::BorderColor(s),
             ]);
         }
-        all.extend([Prop::Width, Prop::Height, Prop::MaxWidth]);
+        all.extend([
+            Prop::Width,
+            Prop::Height,
+            Prop::MaxWidth,
+            Prop::MinWidth,
+            Prop::MinHeight,
+            Prop::MaxHeight,
+            Prop::FlexDirection,
+            Prop::FlexWrap,
+            Prop::FlexGrow,
+            Prop::FlexShrink,
+            Prop::FlexBasis,
+            Prop::JustifyContent,
+            Prop::AlignContent,
+            Prop::AlignItems,
+            Prop::AlignSelf,
+            Prop::JustifyItems,
+            Prop::JustifySelf,
+            Prop::RowGap,
+            Prop::ColumnGap,
+            Prop::GridTemplateColumns,
+            Prop::GridTemplateRows,
+            Prop::GridAutoColumns,
+            Prop::GridAutoRows,
+            Prop::GridAutoFlow,
+            Prop::GridRowStart,
+            Prop::GridRowEnd,
+            Prop::GridColumnStart,
+            Prop::GridColumnEnd,
+            Prop::Position,
+            Prop::ZIndex,
+            Prop::OverflowX,
+            Prop::OverflowY,
+            Prop::Opacity,
+            Prop::Visibility,
+            Prop::PointerEvents,
+            Prop::LetterSpacing,
+            Prop::TextTransform,
+        ]);
+        all.extend(SIDES.map(Prop::Inset));
+        all.extend(CORNERS.map(Prop::BorderRadius));
         all
     }
 
@@ -117,6 +222,43 @@ impl Prop {
             Prop::Width => "width".into(),
             Prop::Height => "height".into(),
             Prop::MaxWidth => "max-width".into(),
+            Prop::MinWidth => "min-width".into(),
+            Prop::MinHeight => "min-height".into(),
+            Prop::MaxHeight => "max-height".into(),
+            Prop::FlexDirection => "flex-direction".into(),
+            Prop::FlexWrap => "flex-wrap".into(),
+            Prop::FlexGrow => "flex-grow".into(),
+            Prop::FlexShrink => "flex-shrink".into(),
+            Prop::FlexBasis => "flex-basis".into(),
+            Prop::JustifyContent => "justify-content".into(),
+            Prop::AlignContent => "align-content".into(),
+            Prop::AlignItems => "align-items".into(),
+            Prop::AlignSelf => "align-self".into(),
+            Prop::JustifyItems => "justify-items".into(),
+            Prop::JustifySelf => "justify-self".into(),
+            Prop::RowGap => "row-gap".into(),
+            Prop::ColumnGap => "column-gap".into(),
+            Prop::GridTemplateColumns => "grid-template-columns".into(),
+            Prop::GridTemplateRows => "grid-template-rows".into(),
+            Prop::GridAutoColumns => "grid-auto-columns".into(),
+            Prop::GridAutoRows => "grid-auto-rows".into(),
+            Prop::GridAutoFlow => "grid-auto-flow".into(),
+            Prop::GridRowStart => "grid-row-start".into(),
+            Prop::GridRowEnd => "grid-row-end".into(),
+            Prop::GridColumnStart => "grid-column-start".into(),
+            Prop::GridColumnEnd => "grid-column-end".into(),
+            Prop::Position => "position".into(),
+            Prop::Inset(s) => side(s).into(),
+            Prop::ZIndex => "z-index".into(),
+            Prop::OverflowX => "overflow-x".into(),
+            Prop::OverflowY => "overflow-y".into(),
+            Prop::Opacity => "opacity".into(),
+            Prop::Visibility => "visibility".into(),
+            Prop::PointerEvents => "pointer-events".into(),
+            Prop::LetterSpacing => "letter-spacing".into(),
+            Prop::TextTransform => "text-transform".into(),
+            Prop::BorderRadius(c) => format!("border-{}-radius", CORNER_NAMES[c as usize]),
+            Prop::Custom => "--*".into(),
         }
     }
 }
@@ -160,6 +302,38 @@ keywords!(WhiteSpace, WHITE_SPACE {
     "pre-line" => PreLine, "break-spaces" => BreakSpaces,
 });
 keywords!(BoxSizing, BOX_SIZING { "content-box" => ContentBox, "border-box" => BorderBox });
+keywords!(Position, POSITION {
+    "static" => Static, "relative" => Relative, "absolute" => Absolute, "fixed" => Fixed,
+    "sticky" => Sticky,
+});
+keywords!(Overflow, OVERFLOW {
+    "visible" => Visible, "hidden" => Hidden, "clip" => Clip, "scroll" => Scroll,
+    "auto" => Auto, "overlay" => Overlay,
+});
+keywords!(Visibility, VISIBILITY { "visible" => Visible, "hidden" => Hidden, "collapse" => Collapse });
+// TODO(spec): the SVG values (`visiblePainted`, `fill`, ...) are treated as `auto`.
+keywords!(PointerEvents, POINTER_EVENTS { "auto" => Auto, "none" => None });
+// TODO(spec): `full-width`, `full-size-kana`.
+keywords!(TextTransform, TEXT_TRANSFORM {
+    "none" => None, "uppercase" => Uppercase, "lowercase" => Lowercase, "capitalize" => Capitalize,
+});
+keywords!(Sizing, SIZING {
+    "min-content" => MinContent, "max-content" => MaxContent, "fit-content" => FitContent,
+});
+keywords!(FlexDirection, FLEX_DIRECTION {
+    "row" => Row, "row-reverse" => RowReverse, "column" => Column,
+    "column-reverse" => ColumnReverse,
+});
+keywords!(FlexWrap, FLEX_WRAP { "nowrap" => Nowrap, "wrap" => Wrap, "wrap-reverse" => WrapReverse });
+// One keyword set for every alignment property; layout ignores those that don't apply.
+// TODO(spec): reject keywords a property doesn't take (`space-between` in `align-items`).
+keywords!(Align, ALIGN {
+    "normal" => Normal, "auto" => Auto, "start" => Start, "end" => End,
+    "flex-start" => FlexStart, "flex-end" => FlexEnd, "self-start" => SelfStart,
+    "self-end" => SelfEnd, "center" => Center, "stretch" => Stretch, "baseline" => Baseline,
+    "space-between" => SpaceBetween, "space-around" => SpaceAround,
+    "space-evenly" => SpaceEvenly, "left" => Left, "right" => Right,
+});
 
 /// `text-decoration-line`, as propagated: an element's own lines plus its ancestors'.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,6 +398,21 @@ pub enum Value {
     WhiteSpace(WhiteSpace),
     Direction(Direction),
     BoxSizing(BoxSizing),
+    Sizing(Sizing),
+    Position(Position),
+    Overflow(Overflow),
+    Visibility(Visibility),
+    PointerEvents(PointerEvents),
+    TextTransform(TextTransform),
+    /// A corner's horizontal and vertical radius.
+    Radius(Arc<(Value, Value)>),
+    FlexDirection(FlexDirection),
+    FlexWrap(FlexWrap),
+    Align(Align),
+    AutoFlow(AutoFlow),
+    GridLine(GridLine),
+    Tracks(Arc<[TrackItem<Value>]>),
+    AutoTracks(Arc<[Track<Value>]>),
     Decoration(Decorations),
     Color(Rgba),
     CurrentColor,
@@ -238,12 +427,54 @@ pub enum Value {
     Inherit,
     Initial,
     Unset,
+    /// `calc()`, `min()`, `max()` or `clamp()`, evaluated during the cascade.
+    Calc(Arc<Calc>),
+    /// A value using `var()`: parsed during the cascade, once variables are known.
+    Pending(Arc<Pending>),
+    /// A custom property declaration, `--name: css`.
+    Custom {
+        name: Arc<str>,
+        css: Arc<str>,
+    },
+}
+
+/// A declaration's text that uses `var()`, for each longhand it sets.
+#[derive(Debug, PartialEq)]
+pub struct Pending {
+    /// The property as written: a shorthand is re-expanded after substitution.
+    pub name: String,
+    pub css: String,
 }
 
 /// Parse the value of property `name` into longhand declarations.
 pub fn parse(name: &str, input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
+    // Custom property names are case-sensitive, and their values any tokens at all.
+    if name.starts_with("--") {
+        let css = vars::raw(input);
+        return Ok(vec![(
+            Prop::Custom,
+            Value::Custom {
+                name: name.into(),
+                css: css.into(),
+            },
+        )]);
+    }
     let name = name.to_ascii_lowercase();
     let props = longhands(&name).ok_or(ParseError::custom(()))?;
+
+    let state = input.state();
+    if vars::contains_var(input) {
+        input.reset(&state);
+        let pending = Arc::new(Pending {
+            name,
+            css: vars::raw(input),
+        });
+        return Ok(props
+            .into_iter()
+            .map(|p| (p, Value::Pending(pending.clone())))
+            .collect());
+    }
+    input.reset(&state);
 
     let css_wide = input.try_parse(|i| {
         let value = match_ident(
@@ -262,15 +493,48 @@ pub fn parse(name: &str, input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
     }
 
     let values = match name.as_str() {
-        "margin" | "padding" | "border-width" | "border-style" | "border-color" => {
+        "margin" | "padding" | "border-width" | "border-style" | "border-color" | "inset" => {
             four_sides(input, &props)?
         }
+        "overflow" => {
+            let x = value(Prop::OverflowX, input)?;
+            let y = input
+                .try_parse(|i| value(Prop::OverflowY, i))
+                .unwrap_or(x.clone());
+            vec![(Prop::OverflowX, x), (Prop::OverflowY, y)]
+        }
+        "border-radius" => radii(input)?,
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             border(input, &props)?
         }
         "background" => vec![(Prop::BackgroundColor, value(Prop::BackgroundColor, input)?)],
         "font" => font(input)?,
         "text-decoration" => vec![(Prop::TextDecoration, decoration(input, true)?)],
+        "flex" => flex(input)?,
+        "flex-flow" => {
+            let found = any_order(input, &props);
+            if found.iter().all(Option::is_none) {
+                return Err(ParseError::custom(()));
+            }
+            let initial = [
+                Value::FlexDirection(FlexDirection::Row),
+                Value::FlexWrap(FlexWrap::Nowrap),
+            ];
+            props
+                .iter()
+                .zip(found)
+                .zip(initial)
+                .map(|((&p, v), i)| (p, v.unwrap_or(i)))
+                .collect()
+        }
+        "gap" | "grid-gap" | "place-items" | "place-content" | "place-self" => {
+            let first = value(props[0], input)?;
+            let second = input
+                .try_parse(|i| value(props[1], i))
+                .unwrap_or(first.clone());
+            vec![(props[0], first), (props[1], second)]
+        }
+        "grid-row" | "grid-column" | "grid-area" => grid_lines(input, &props)?,
         _ => vec![(props[0], value(props[0], input)?)],
     };
     input.expect_exhausted()?;
@@ -312,6 +576,67 @@ fn longhands(name: &str) -> Option<Vec<Prop>> {
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
         "max-width" => vec![Prop::MaxWidth],
+        "min-width" => vec![Prop::MinWidth],
+        "min-height" => vec![Prop::MinHeight],
+        "max-height" => vec![Prop::MaxHeight],
+        "position" => vec![Prop::Position],
+        "top" | "right" | "bottom" | "left" => {
+            vec![Prop::Inset(
+                SIDES[SIDE_NAMES.iter().position(|&s| s == name)?],
+            )]
+        }
+        "inset" => sides(Prop::Inset),
+        "z-index" => vec![Prop::ZIndex],
+        "overflow-x" => vec![Prop::OverflowX],
+        "overflow-y" => vec![Prop::OverflowY],
+        "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "opacity" => vec![Prop::Opacity],
+        "visibility" => vec![Prop::Visibility],
+        "pointer-events" => vec![Prop::PointerEvents],
+        "letter-spacing" => vec![Prop::LetterSpacing],
+        "text-transform" => vec![Prop::TextTransform],
+        "border-radius" => CORNERS.map(Prop::BorderRadius).to_vec(),
+        _ if name.starts_with("border-") && name.ends_with("-radius") => {
+            let corner = &name["border-".len()..name.len() - "-radius".len()];
+            let i = CORNER_NAMES.iter().position(|&c| c == corner)?;
+            vec![Prop::BorderRadius(CORNERS[i])]
+        }
+        "flex-direction" => vec![Prop::FlexDirection],
+        "flex-wrap" => vec![Prop::FlexWrap],
+        "flex-grow" => vec![Prop::FlexGrow],
+        "flex-shrink" => vec![Prop::FlexShrink],
+        "flex-basis" => vec![Prop::FlexBasis],
+        "flex" => vec![Prop::FlexGrow, Prop::FlexShrink, Prop::FlexBasis],
+        "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
+        "justify-content" => vec![Prop::JustifyContent],
+        "align-content" => vec![Prop::AlignContent],
+        "align-items" => vec![Prop::AlignItems],
+        "align-self" => vec![Prop::AlignSelf],
+        "justify-items" => vec![Prop::JustifyItems],
+        "justify-self" => vec![Prop::JustifySelf],
+        "place-content" => vec![Prop::AlignContent, Prop::JustifyContent],
+        "place-items" => vec![Prop::AlignItems, Prop::JustifyItems],
+        "place-self" => vec![Prop::AlignSelf, Prop::JustifySelf],
+        "row-gap" | "grid-row-gap" => vec![Prop::RowGap],
+        "column-gap" | "grid-column-gap" => vec![Prop::ColumnGap],
+        "gap" | "grid-gap" => vec![Prop::RowGap, Prop::ColumnGap],
+        "grid-template-columns" => vec![Prop::GridTemplateColumns],
+        "grid-template-rows" => vec![Prop::GridTemplateRows],
+        "grid-auto-columns" => vec![Prop::GridAutoColumns],
+        "grid-auto-rows" => vec![Prop::GridAutoRows],
+        "grid-auto-flow" => vec![Prop::GridAutoFlow],
+        "grid-row-start" => vec![Prop::GridRowStart],
+        "grid-row-end" => vec![Prop::GridRowEnd],
+        "grid-column-start" => vec![Prop::GridColumnStart],
+        "grid-column-end" => vec![Prop::GridColumnEnd],
+        "grid-row" => vec![Prop::GridRowStart, Prop::GridRowEnd],
+        "grid-column" => vec![Prop::GridColumnStart, Prop::GridColumnEnd],
+        "grid-area" => vec![
+            Prop::GridRowStart,
+            Prop::GridColumnStart,
+            Prop::GridRowEnd,
+            Prop::GridColumnEnd,
+        ],
         "margin" => sides(Prop::Margin),
         "padding" => sides(Prop::Padding),
         "border-width" => sides(Prop::BorderWidth),
@@ -347,6 +672,20 @@ fn longhands(name: &str) -> Option<Vec<Prop>> {
 
 /// One value for a longhand.
 fn value(prop: Prop, input: &mut Parser) -> Result<Value> {
+    // TODO(spec): `fit-content(<length>)`, `stretch`.
+    if matches!(
+        prop,
+        Prop::Width
+            | Prop::Height
+            | Prop::MinWidth
+            | Prop::MinHeight
+            | Prop::MaxWidth
+            | Prop::MaxHeight
+            | Prop::FlexBasis
+    ) && let Ok(s) = input.try_parse(|i| match_ident(i, SIZING))
+    {
+        return Ok(Value::Sizing(s));
+    }
     match prop {
         Prop::Display => match_ident(input, DISPLAY).map(Value::Display),
         Prop::FontStyle => match_ident(input, FONT_STYLE).map(Value::FontStyle),
@@ -462,7 +801,93 @@ fn value(prop: Prop, input: &mut Parser) -> Result<Value> {
                 negative: false,
             },
         ),
-        Prop::MaxWidth => {
+        Prop::Custom => Err(ParseError::custom(())),
+        Prop::MinWidth | Prop::MinHeight => length(
+            input,
+            Lengths {
+                percent: true,
+                auto: true,
+                negative: false,
+            },
+        ),
+        Prop::Position => match_ident(input, POSITION).map(Value::Position),
+        Prop::Inset(_) => length(
+            input,
+            Lengths {
+                percent: true,
+                auto: true,
+                negative: true,
+            },
+        ),
+        Prop::ZIndex => {
+            if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+                return Ok(Value::Auto);
+            }
+            Ok(Value::Number(input.expect_integer()? as f32))
+        }
+        Prop::OverflowX | Prop::OverflowY => match_ident(input, OVERFLOW).map(Value::Overflow),
+        Prop::Visibility => match_ident(input, VISIBILITY).map(Value::Visibility),
+        Prop::PointerEvents => match_ident(input, POINTER_EVENTS).map(Value::PointerEvents),
+        Prop::TextTransform => match_ident(input, TEXT_TRANSFORM).map(Value::TextTransform),
+        Prop::LetterSpacing => {
+            if input
+                .try_parse(|i| i.expect_ident_matching("normal"))
+                .is_ok()
+            {
+                return Ok(Value::Normal);
+            }
+            let any = Lengths {
+                negative: true,
+                ..NON_NEGATIVE
+            };
+            length(input, any)
+        }
+        // Out of range is clamped, not invalid.
+        Prop::Opacity => match input.next()?.clone() {
+            Token::Number { value, .. } => Ok(Value::Number(value.clamp(0.0, 1.0))),
+            Token::Percentage { unit_value, .. } => Ok(Value::Number(unit_value.clamp(0.0, 1.0))),
+            _ => Err(ParseError::unexpected_token()),
+        },
+        Prop::BorderRadius(_) => {
+            let h = length_percentage(input)?;
+            let v = input.try_parse(length_percentage).unwrap_or(h.clone());
+            Ok(Value::Radius(Arc::new((h, v))))
+        }
+        Prop::FlexDirection => match_ident(input, FLEX_DIRECTION).map(Value::FlexDirection),
+        Prop::FlexWrap => match_ident(input, FLEX_WRAP).map(Value::FlexWrap),
+        Prop::FlexGrow | Prop::FlexShrink => match input.expect_number()? {
+            n if n >= 0.0 => Ok(Value::Number(n)),
+            _ => Err(ParseError::custom(())),
+        },
+        // TODO(spec): `content` sizes by content even when width is set.
+        Prop::FlexBasis => input
+            .try_parse(|i| i.expect_ident_matching("content").map(|_| Value::Auto))
+            .or_else(|_| {
+                length(
+                    input,
+                    Lengths {
+                        percent: true,
+                        auto: true,
+                        negative: false,
+                    },
+                )
+            }),
+        Prop::JustifyContent
+        | Prop::AlignContent
+        | Prop::AlignItems
+        | Prop::AlignSelf
+        | Prop::JustifyItems
+        | Prop::JustifySelf => align(input),
+        Prop::RowGap | Prop::ColumnGap => input
+            .try_parse(|i| i.expect_ident_matching("normal").map(|_| Value::Normal))
+            .or_else(|_| length_percentage(input)),
+        Prop::GridTemplateColumns | Prop::GridTemplateRows => grid::track_list(input),
+        Prop::GridAutoColumns | Prop::GridAutoRows => grid::auto_tracks(input),
+        Prop::GridAutoFlow => grid::auto_flow(input),
+        Prop::GridRowStart | Prop::GridRowEnd | Prop::GridColumnStart | Prop::GridColumnEnd => {
+            grid::line(input)
+        }
+        Prop::MaxWidth | Prop::MaxHeight => {
             if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
                 return Ok(Value::Normal);
             }
@@ -475,6 +900,116 @@ fn value(prop: Prop, input: &mut Parser) -> Result<Value> {
             )
         }
     }
+}
+
+/// `border-radius`: one to four horizontal radii, then optionally `/` and vertical ones.
+fn radii(input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
+    let list = |input: &mut Parser| -> Result<Vec<Value>> {
+        let mut values = vec![length_percentage(input)?];
+        while values.len() < 4
+            && let Ok(v) = input.try_parse(length_percentage)
+        {
+            values.push(v);
+        }
+        // Top-left, top-right, bottom-right, bottom-left, as `margin` expands its sides.
+        let order = match values.len() {
+            1 => [0, 0, 0, 0],
+            2 => [0, 1, 0, 1],
+            3 => [0, 1, 2, 1],
+            _ => [0, 1, 2, 3],
+        };
+        Ok(order.map(|i| values[i].clone()).to_vec())
+    };
+    let h = list(input)?;
+    let v = match input.try_parse(|i| i.expect_delim('/')) {
+        Ok(()) => list(input)?,
+        Err(_) => h.clone(),
+    };
+    Ok(CORNERS
+        .into_iter()
+        .zip(h.into_iter().zip(v))
+        .map(|(c, pair)| (Prop::BorderRadius(c), Value::Radius(Arc::new(pair))))
+        .collect())
+}
+
+/// A non-negative length or percentage: gaps, grid tracks.
+pub(crate) fn length_percentage(input: &mut Parser) -> Result<Value> {
+    length(
+        input,
+        Lengths {
+            percent: true,
+            ..NON_NEGATIVE
+        },
+    )
+}
+
+/// An alignment keyword. `safe`/`unsafe` overflow modes are accepted and ignored,
+/// `first`/`last baseline` taken as `baseline`.
+fn align(input: &mut Parser) -> Result<Value> {
+    let _ = input.try_parse(|i| {
+        match_ident(
+            i,
+            &[("safe", ()), ("unsafe", ()), ("first", ()), ("last", ())],
+        )
+    });
+    match_ident(input, ALIGN).map(Value::Align)
+}
+
+/// `flex: none | auto | <grow> <shrink>? || <basis>`. A bare number means a basis of 0%.
+fn flex(input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
+    let props = [Prop::FlexGrow, Prop::FlexShrink, Prop::FlexBasis];
+    let keyword = input.try_parse(|i| match_ident(i, &[("none", 0.0), ("auto", 1.0)]));
+    if let Ok(n) = keyword {
+        return Ok(props
+            .into_iter()
+            .zip([Value::Number(n), Value::Number(n), Value::Auto])
+            .collect());
+    }
+    let (mut grow, mut shrink, mut basis) = (None, None, None);
+    for _ in 0..2 {
+        if grow.is_none()
+            && let Ok(Value::Number(g)) = input.try_parse(|i| value(Prop::FlexGrow, i))
+        {
+            grow = Some(g);
+            shrink = input
+                .try_parse(|i| value(Prop::FlexShrink, i))
+                .ok()
+                .and_then(|v| {
+                    if let Value::Number(n) = v {
+                        Some(n)
+                    } else {
+                        None
+                    }
+                });
+            continue;
+        }
+        if basis.is_none()
+            && let Ok(b) = input.try_parse(|i| value(Prop::FlexBasis, i))
+        {
+            basis = Some(b);
+        }
+    }
+    if grow.is_none() && basis.is_none() {
+        return Err(ParseError::custom(()));
+    }
+    Ok(vec![
+        (Prop::FlexGrow, Value::Number(grow.unwrap_or(1.0))),
+        (Prop::FlexShrink, Value::Number(shrink.unwrap_or(1.0))),
+        (
+            Prop::FlexBasis,
+            basis.unwrap_or(Value::Length(0.0, Unit::Percent)),
+        ),
+    ])
+}
+
+/// `grid-row`/`grid-column`/`grid-area`: lines separated by `/`; missing ones are `auto`.
+fn grid_lines(input: &mut Parser, props: &[Prop]) -> Result<Vec<(Prop, Value)>> {
+    let mut lines = vec![grid::line(input)?];
+    while lines.len() < props.len() && input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        lines.push(grid::line(input)?);
+    }
+    lines.resize(props.len(), Value::GridLine(GridLine::Auto));
+    Ok(props.iter().copied().zip(lines).collect())
 }
 
 /// `margin: 1px 2px` etc.: one to four values, top/right/bottom/left.
@@ -682,25 +1217,36 @@ const NON_NEGATIVE: Lengths = Lengths {
     negative: false,
 };
 
+/// A length unit: the factor to multiply by and the unit it becomes.
+pub fn unit(unit: &str) -> Option<(f32, Unit)> {
+    Some(match unit.to_ascii_lowercase().as_str() {
+        "px" => (1.0, Unit::Px),
+        "em" => (1.0, Unit::Em),
+        "rem" => (1.0, Unit::Rem),
+        // Small/large/dynamic viewport units: there are no browser toolbars to vary them.
+        "vw" | "svw" | "lvw" | "dvw" => (1.0, Unit::Vw),
+        "vh" | "svh" | "lvh" | "dvh" => (1.0, Unit::Vh),
+        "pt" => (96.0 / 72.0, Unit::Px),
+        "pc" => (16.0, Unit::Px),
+        "in" => (96.0, Unit::Px),
+        "cm" => (96.0 / 2.54, Unit::Px),
+        "mm" => (96.0 / 25.4, Unit::Px),
+        // chisle: ex and ch approximated as half an em until we have font metrics.
+        "ex" | "ch" => (0.5, Unit::Em),
+        _ => return None,
+    })
+}
+
 fn length(input: &mut Parser, allow: Lengths) -> Result<Value> {
     let value = match input.next()?.clone() {
-        Token::Dimension { value, unit, .. } => {
-            let (factor, unit) = match unit.to_ascii_lowercase().as_str() {
-                "px" => (1.0, Unit::Px),
-                "em" => (1.0, Unit::Em),
-                "rem" => (1.0, Unit::Rem),
-                "vw" => (1.0, Unit::Vw),
-                "vh" => (1.0, Unit::Vh),
-                "pt" => (96.0 / 72.0, Unit::Px),
-                "pc" => (16.0, Unit::Px),
-                "in" => (96.0, Unit::Px),
-                "cm" => (96.0 / 2.54, Unit::Px),
-                "mm" => (96.0 / 25.4, Unit::Px),
-                // chisle: ex and ch approximated as half an em until we have font metrics.
-                "ex" | "ch" => (0.5, Unit::Em),
-                _ => return Err(ParseError::custom(())),
-            };
+        Token::Dimension { value, unit: u, .. } => {
+            let (factor, unit) = unit(&u).ok_or(ParseError::custom(()))?;
             Value::Length(value * factor, unit)
+        }
+        // TODO(spec): clamp calc() results to the property's range (e.g. non-negative).
+        Token::Function(name) if is_math_function(&name) => {
+            let calc = input.parse_nested_block(|i| Calc::parse_function(&name, i))?;
+            Value::Calc(Arc::new(calc))
         }
         Token::Percentage { unit_value, .. } if allow.percent => {
             Value::Length(unit_value * 100.0, Unit::Percent)

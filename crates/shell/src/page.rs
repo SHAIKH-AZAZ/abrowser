@@ -13,6 +13,8 @@ pub struct Page {
     /// The page's URL: after redirects if it loaded, as requested if it failed.
     pub url: String,
     pub doc: Document,
+    sheets: Vec<style::Stylesheet>,
+    /// Computed for the viewport last passed to [`Page::layout`] (`@media`, `vw`).
     pub styles: Vec<Option<ComputedStyle>>,
     /// The laid-out root box, for the viewport last passed to [`Page::layout`].
     pub root: Option<Fragment>,
@@ -56,20 +58,26 @@ impl Page {
                 .ok()?;
             Some(String::from_utf8_lossy(&css.body).into_owned())
         });
-        let styles = style::compute(&doc, &sheets);
         Page {
             url: url.to_string(),
             doc,
-            styles,
+            sheets,
+            styles: Vec::new(),
             root: None,
             viewport: None,
             proceed: None,
         }
     }
 
-    /// Lay out for a `viewport` (width, height), unless already laid out for it.
+    /// Style and lay out for a `viewport` (width, height), unless already done for it.
     pub fn layout(&mut self, fonts: &mut FontSystem, viewport: (f32, f32)) {
         if self.viewport != Some(viewport) {
+            let device = style::Device {
+                width: viewport.0,
+                height: viewport.1,
+            };
+            // TODO(perf): restyle only when the set of matching media queries changes.
+            self.styles = style::compute(&self.doc, &self.sheets, &device);
             self.root = layout::layout(&self.doc, &self.styles, fonts, viewport);
             self.viewport = Some(viewport);
         }
@@ -93,7 +101,8 @@ impl Page {
 
     /// The absolute URL of the link at page point (`x`, `y`), if any.
     pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
-        let node = layout::hit_test(self.root.as_ref()?, x, y)?;
+        let list = paint::build(&self.doc, &self.styles, self.root.as_ref()?);
+        let node = paint::hit_test(&list, x, y)?;
         let link = std::iter::successors(Some(node), |&n| self.doc.nodes[n].parent)
             .find(|&n| self.doc.tag(n) == Some("a") && self.doc.attr(n, "href").is_some())?;
         let href = self.doc.attr(link, "href")?.trim();
@@ -273,6 +282,34 @@ mod tests {
         page.proceed = Some(url.into()); // as `Page::load` sets it
         assert_eq!(page.proceed_target(PROCEED), Some(url));
         assert_eq!(page.proceed_target("https://elsewhere.test/"), None);
+    }
+
+    #[test]
+    fn resizing_restyles_for_media_queries() {
+        let html = "<style>p { color: rgb(1, 1, 1) } \
+                    @media (max-width: 600px) { p { color: rgb(2, 2, 2) } }</style><p id=t>x";
+        let mut page = Page::from_html(&Fetcher::default(), "x", html);
+        let p = page
+            .doc
+            .descendants(DOCUMENT)
+            .find(|&n| page.doc.tag(n) == Some("p"))
+            .unwrap();
+        let color = |page: &Page| page.styles[p].as_ref().unwrap().color.r;
+        let mut fonts = ahem();
+        page.layout(&mut fonts, (1000.0, 600.0));
+        assert_eq!(color(&page), 1);
+        page.layout(&mut fonts, (500.0, 600.0));
+        assert_eq!(color(&page), 2);
+    }
+
+    #[test]
+    fn a_hidden_overlay_does_not_take_clicks() {
+        let html = "<body style='margin: 0; font-size: 10px'><a href=/under>link</a>\
+                    <nav style='position: fixed; inset: 0; visibility: hidden; background: white'>\
+                    <a href=/menu>menu</a></nav>";
+        let mut page = Page::from_html(&Fetcher::default(), "http://x/", html);
+        page.layout(&mut ahem(), (800.0, 600.0));
+        assert_eq!(page.link_at(5.0, 5.0).as_deref(), Some("http://x/under"));
     }
 
     #[test]

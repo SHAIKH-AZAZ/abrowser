@@ -326,23 +326,29 @@ const USAGE: &str = "usage:
   rustbrowser [url or path]                    open a window
   rustbrowser --dump-dom|--dump-style|--dump-layout|--dump-paint <url>
   rustbrowser --dump-net <url>                 DNS, TCP, TLS, certificate, HTTP steps
-  rustbrowser --screenshot <url> <out.png>     render 800x600 headless";
+  rustbrowser --screenshot <url> <out.png>     render 800x600 headless
+  rustbrowser --link-at <url> <x> <y>          the link a click at page point (x, y) follows
+  --size <W>x<H> before a dump or screenshot sets the viewport (default 800x600)";
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut size = HEADLESS_VIEWPORT;
+    if let ["--size", wh, ..] = args[..] {
+        let parsed = wh
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        size = parsed.filter(|&(w, h)| w > 0 && h > 0).ok_or(USAGE)?;
+        args.drain(..2);
+    }
+    match args.as_slice() {
         [] => run("about:start"),
         ["--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
         }
         [url] if !url.starts_with("--") => run(&page::fixup_url(url)),
-        [stage, url, rest @ ..] => headless(stage, url, rest),
+        [stage, url, rest @ ..] => headless(stage, url, rest, size),
         _ => Err(USAGE.into()),
     }
 }
@@ -365,6 +371,7 @@ fn headless(
     stage: &str,
     url: &str,
     rest: &[&str],
+    size: (u32, u32),
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fetcher = net::Fetcher::default();
     if (stage, rest) == ("--dump-net", &[][..]) {
@@ -377,7 +384,7 @@ fn headless(
         _ => Page::fetch(&fetcher, url)?,
     };
     let mut fonts = system_fonts();
-    let viewport = (HEADLESS_VIEWPORT.0 as f32, HEADLESS_VIEWPORT.1 as f32);
+    let viewport = (size.0 as f32, size.1 as f32);
     page.layout(&mut fonts, viewport);
     let root = page.root.as_ref();
     match (stage, rest) {
@@ -391,8 +398,21 @@ fn headless(
             let list = root.map(|r| paint::build(&page.doc, &page.styles, r));
             print!("{}", list.map_or_else(String::new, |l| paint::dump(&l)));
         }
+        ("--link-at", [x, y]) => {
+            let (x, y) = (x.parse()?, y.parse()?);
+            let hit = page.root.as_ref().and_then(|root| {
+                paint::hit_test(&paint::build(&page.doc, &page.styles, root), x, y)
+            });
+            let element = hit.map_or("nothing".into(), |n| {
+                let tag = page.doc.tag(n).unwrap_or("#text");
+                let class = page.doc.attr(n, "class").unwrap_or_default();
+                format!("<{tag} class={class:?}>")
+            });
+            let link = page.link_at(x, y);
+            println!("{} (hit {element})", link.as_deref().unwrap_or("(none)"));
+        }
         ("--screenshot", [out]) => {
-            let mut pixmap = Pixmap::new(HEADLESS_VIEWPORT.0, HEADLESS_VIEWPORT.1).expect("size");
+            let mut pixmap = Pixmap::new(size.0, size.1).expect("size");
             pixmap.fill(tiny_skia::Color::WHITE);
             if let Some(root) = root {
                 let list = paint::build(&page.doc, &page.styles, root);

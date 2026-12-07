@@ -1,8 +1,7 @@
 //! Selectors: parse a Selectors Level 3 subset and match it against the arena DOM.
 //! The equivalent of Blink's `CSSSelectorParser` + `SelectorChecker`.
 //!
-//! Anything unsupported (pseudo-elements, functional pseudo-classes, namespaces) makes the
-//! whole selector list invalid, so its rule is dropped, as the spec requires. Loosening it
+//! Anything unsupported (pseudo-elements, namespaces) makes the whole selector list invalid, so its rule is dropped, as the spec requires. Loosening it
 //! instead would turn `a:hover { color: red }` into `a { color: red }`.
 
 use cssparser::{ParseError, Parser, Token};
@@ -42,6 +41,17 @@ enum Simple {
     LastChild,
     OnlyChild,
     Empty,
+    /// `:nth-child(an+b)` and friends: from the end with `last`, same tag only with `of_type`.
+    Nth {
+        a: i32,
+        b: i32,
+        last: bool,
+        of_type: bool,
+    },
+    /// `:not(list)`.
+    Not(Vec<Selector>),
+    /// `:is(list)` / `:where(list)`; `:where` adds no specificity.
+    Is(Vec<Selector>, bool),
     /// Valid pseudo-classes that never match a static, unvisited page (`:hover`, `:visited`...).
     Never,
 }
@@ -136,7 +146,10 @@ fn parse_compound(input: &mut Parser) -> Result<Compound> {
             Ok(Token::SquareBracketBlock) => input.parse_nested_block(parse_attr)?,
             Ok(Token::Colon) => match input.next_including_whitespace()?.clone() {
                 Token::Ident(name) => pseudo_class(&name).ok_or(ParseError::custom(()))?,
-                // `::pseudo-element`, `:not(...)` etc.: unsupported, drop the rule.
+                Token::Function(name) => {
+                    input.parse_nested_block(|i| functional_pseudo_class(&name, i))?
+                }
+                // `::pseudo-element`: no generated content yet, so drop the rule.
                 _ => return Err(ParseError::unexpected_token()),
             },
             _ => {
@@ -192,13 +205,41 @@ fn pseudo_class(name: &str) -> Option<Simple> {
     })
 }
 
+fn functional_pseudo_class(name: &str, input: &mut Parser) -> Result<Simple> {
+    let nth = |last, of_type, i: &mut Parser| {
+        // TODO(spec): `:nth-child(An+B of S)`.
+        let (a, b) = cssparser::parse_nth(i)?;
+        i.expect_exhausted()?;
+        Ok(Simple::Nth {
+            a,
+            b,
+            last,
+            of_type,
+        })
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "nth-child" => nth(false, false, input),
+        "nth-last-child" => nth(true, false, input),
+        "nth-of-type" => nth(false, true, input),
+        "nth-last-of-type" => nth(true, true, input),
+        "not" => Ok(Simple::Not(parse_list(input)?)),
+        // TODO(spec): forgiving selector lists (an invalid argument is dropped, not fatal).
+        "is" | "matches" | "-webkit-any" => Ok(Simple::Is(parse_list(input)?, false)),
+        "where" => Ok(Simple::Is(parse_list(input)?, true)),
+        _ => Err(ParseError::custom(())),
+    }
+}
+
 impl Compound {
     fn specificity(&self) -> u32 {
         let types = u32::from(self.tag.is_some());
+        let max = |list: &[Selector]| list.iter().map(|s| s.specificity).max().unwrap_or(0);
         self.simple
             .iter()
             .map(|s| match s {
                 Simple::Id(_) => 1 << 20,
+                Simple::Not(list) | Simple::Is(list, false) => max(list),
+                Simple::Is(_, true) => 0,
                 _ => 1 << 10,
             })
             .sum::<u32>()
@@ -233,6 +274,27 @@ impl Compound {
                 .children
                 .iter()
                 .all(|&c| matches!(doc.nodes[c].data, dom::NodeData::Comment(_))),
+            &Simple::Nth {
+                a,
+                b,
+                last,
+                of_type,
+            } => {
+                let same = |s: &NodeId| !of_type || doc.tag(*s) == Some(&*name.local);
+                let before = if last {
+                    next_elements(doc, el).filter(same).count()
+                } else {
+                    prev_elements(doc, el).filter(same).count()
+                };
+                // Is there an n >= 0 with a*n + b == position (1-based)?
+                let position = before as i32 + 1;
+                match a {
+                    0 => position == b,
+                    _ => (position - b) % a == 0 && (position - b) / a >= 0,
+                }
+            }
+            Simple::Not(list) => !list.iter().any(|s| s.matches(doc, el)),
+            Simple::Is(list, _) => list.iter().any(|s| s.matches(doc, el)),
             Simple::Never => false,
         })
     }
@@ -314,4 +376,59 @@ fn siblings(doc: &Document, el: NodeId) -> (&[NodeId], usize) {
         children,
         children.iter().position(|&c| c == el).unwrap_or(0),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_list;
+
+    /// The ids of the elements `selector` matches, and its specificity.
+    fn select(selector: &str) -> (Vec<String>, u32) {
+        let html = "<ul id=list class=c><li id=a><li id=b class=x><li id=c><li id=d class=x><li id=e></ul>\
+                    <p id=p1></p><span id=s1></span><p id=p2></p>";
+        let doc = dom::parse(html);
+        let list = parse_list(&mut cssparser::Parser::new(selector)).expect(selector);
+        let ids = doc
+            .descendants(dom::DOCUMENT)
+            .filter(|&n| list.iter().any(|s| s.matches(&doc, n)))
+            .filter_map(|n| doc.attr(n, "id").map(str::to_string))
+            .collect();
+        (ids, list[0].specificity)
+    }
+
+    fn ids(selector: &str) -> String {
+        select(selector).0.join(" ")
+    }
+
+    #[test]
+    fn structural_pseudo_classes() {
+        assert_eq!(ids("li:nth-child(2n)"), "b d");
+        assert_eq!(ids("li:nth-child(odd)"), "a c e");
+        assert_eq!(ids("li:nth-child(3)"), "c");
+        assert_eq!(ids("li:nth-child(-n+2)"), "a b");
+        assert_eq!(ids("li:nth-last-child(1)"), "e");
+        assert_eq!(ids("li:nth-last-child(-n+2)"), "d e");
+        assert_eq!(ids("p:nth-of-type(2)"), "p2");
+        assert_eq!(ids("p:nth-last-of-type(2)"), "p1");
+        assert_eq!(ids("li:last-child"), "e");
+    }
+
+    #[test]
+    fn logical_pseudo_classes() {
+        assert_eq!(ids("li:not(.x)"), "a c e");
+        assert_eq!(ids("li:not(.x, #a)"), "c e");
+        assert_eq!(ids(":is(#a, #c)"), "a c");
+        assert_eq!(ids("ul :where(.x)"), "b d");
+        assert_eq!(
+            ids(":not(li):not(ul)").split(' ').count(),
+            3,
+            "p1 s1 p2 (html etc. have no id)"
+        );
+        // Specificity: :is/:not take their most specific argument, :where adds nothing.
+        assert_eq!(select(":is(#a, .x)").1, 1 << 20);
+        assert_eq!(select("li:not(.x)").1, (1 << 10) + 1);
+        assert_eq!(select("li:where(#a)").1, 1);
+        // Pseudo-elements still invalidate the rule rather than styling the element.
+        assert!(parse_list(&mut cssparser::Parser::new("p::before")).is_err());
+    }
 }

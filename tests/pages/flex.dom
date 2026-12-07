@@ -1,0 +1,150 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       "
+/* Phase 5b: flexbox via taffy. Ahem 10px: every glyph is a 10px square. */
+body { margin: 0; font-size: 10px; line-height: 10px; }
+div { box-sizing: border-box; }
+.row { display: flex; gap: 10px; height: 20px; margin-bottom: 10px; background: rgb(230, 230, 230); }
+.fixed { width: 100px; background: rgb(200, 0, 0); }
+.grow { flex: 1; background: rgb(0, 150, 0); }
+.none { flex: none; background: rgb(0, 0, 200); }
+.between { display: flex; justify-content: space-between; align-items: center; height: 40px; margin-bottom: 10px; }
+.between > div { width: 50px; height: 10px; background: rgb(200, 100, 0); }
+.between > .tall { height: 30px; }
+.column { display: flex; flex-direction: column; height: 100px; width: 200px; margin-bottom: 10px; }
+.column > div { height: 20px; background: rgb(100, 0, 100); }
+.column > .grow { flex: 1; height: auto; }
+.wrap { display: flex; flex-wrap: wrap; gap: 5px 10px; margin-bottom: 10px; }
+.wrap > div { width: 300px; height: 10px; background: rgb(0, 100, 150); }
+.auto { display: flex; padding: 5px; border: 5px solid; margin-bottom: 10px; }
+.auto > div { width: 40px; height: 10px; background: black; }
+.auto > .push { margin-left: auto; }
+.min { width: 50px; min-width: 100px; height: 10px; background: rgb(150, 150, 0); }
+"
+|     "
+"
+|     <!--  800 wide: 100 fixed, "xx" is 20, two 10px gaps, flex: 1 takes the other 660.  -->
+|     "
+"
+|   <body>
+|     <div>
+|       class="row"
+|       <div>
+|         class="fixed"
+|       <div>
+|         class="grow"
+|       <div>
+|         class="none"
+|         "xx"
+|     "
+"
+|     <!--  Three 50px items spread out: x 0, 375, 750; centred vertically in 40px.  -->
+|     "
+"
+|     <div>
+|       class="between"
+|       <div>
+|       <div>
+|         class="tall"
+|       <div>
+|     "
+"
+|     <!--  100px tall column: the flex: 1 item gets 100 - 2*20 = 60.  -->
+|     "
+"
+|     <div>
+|       class="column"
+|       <div>
+|       <div>
+|         class="grow"
+|       <div>
+|     "
+"
+|     <!--  Two 300px items fit a line (610); the third wraps, 5px below.  -->
+|     "
+"
+|     <div>
+|       class="wrap"
+|       <div>
+|       <div>
+|       <div>
+|     "
+"
+|     <!--  margin-left: auto pushes the last item to the right edge of the content box.  -->
+|     "
+"
+|     <div>
+|       class="auto"
+|       <div>
+|       <div>
+|         class="push"
+|     "
+"
+|     <!--  Text directly in a flex container becomes an anonymous item, beside the element.  -->
+|     "
+"
+|     <div>
+|       class="row"
+|       "aa bb"
+|       <div>
+|         class="none"
+|         "cc"
+|     "
+"
+|     <!--  min-width beats width (and max-width) in block layout too.  -->
+|     "
+"
+|     <div>
+|       class="min"
+|     "
+"
+|     <!--  Nested: a column container item with 5px border + 5px padding puts its items at +10;
+     a block item holding a flex row is as wide as that row's max-content (bb + cc = 40).  -->
+|     "
+"
+|     <div>
+|       class="row"
+|       style="height: auto"
+|       <div>
+|         style="display: flex; flex-direction: column; width: 100px; padding: 5px; border: 5px solid"
+|         <div>
+|           style="height: 10px; background: red"
+|         <div>
+|           style="height: 10px; background: blue"
+|       <div>
+|         "aa"
+|         <div>
+|           style="display: flex"
+|           <div>
+|             "bb"
+|           <div>
+|             "cc"
+|     "
+"
+|     <!--  Mixed calc() heights resolve against the container's height: 50% - 10px of 100 = 40;
+     a flex-basis of calc(10% + 5px) in a column is 15.  -->
+|     "
+"
+|     <div>
+|       class="column"
+|       <div>
+|         style="height: calc(50% - 10px)"
+|       <div>
+|         style="flex: 0 0 calc(10% + 5px)"
+|     "
+"
+|     <!--  fit-content: as wide as "aa bb" (50) plus padding, centred by auto margins: x 370.  -->
+|     "
+"
+|     <div>
+|       style="width: fit-content; margin: 10px auto; padding: 0 5px; background: rgb(0, 200, 200)"
+|       "aa bb"
+|     "
+"
+|     <div>
+|       style="width: min-content; background: rgb(200, 0, 200)"
+|       "aa bb"
+|     "
+"

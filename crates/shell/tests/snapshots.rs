@@ -17,7 +17,11 @@ fn stages(page: &Path) -> Vec<(&'static str, Vec<u8>)> {
     // Linked stylesheets are read from beside the page: tests never touch the network.
     let dir = page.parent().unwrap();
     let sheets = style::author_sheets(&doc, |href| fs::read_to_string(dir.join(href)).ok());
-    let styles = style::compute(&doc, &sheets);
+    let device = style::Device {
+        width: VIEWPORT.0 as f32,
+        height: VIEWPORT.1 as f32,
+    };
+    let styles = style::compute(&doc, &sheets, &device);
     let ahem = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fonts/Ahem.ttf"));
     let mut fonts = layout::fonts_from_data(vec![ahem.unwrap()]);
     let viewport = (VIEWPORT.0 as f32, VIEWPORT.1 as f32);

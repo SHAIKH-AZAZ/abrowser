@@ -1,0 +1,10 @@
+canvas rgb(255, 255, 255)
+rect 10,10 780x20 rgb(0, 100, 200)
+rect 0,40 390x10 rgb(200, 0, 0)
+rect 0,50 300x10 rgb(0, 128, 0)
+rect 0,70 800x10 rgb(128, 0, 128)
+rect 250,140 300x10 rgb(0, 128, 128)
+rect 0,150 100x10 rgb(0, 0, 128)
+text 42,90 1 line(s) "a"
+text 42,105 1 line(s) "b"
+text 42,120 1 line(s) "c"

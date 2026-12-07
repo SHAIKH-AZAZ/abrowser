@@ -1,14 +1,18 @@
-//! blink/core/layout: box tree, block layout (CSS 2.1 §10) and inline layout, producing a
-//! fragment tree (LayoutNG's physical fragments) in page coordinates.
+//! blink/core/layout: box tree, block layout (CSS 2.1 §10), inline layout, and flex/grid
+//! through taffy, producing a fragment tree (LayoutNG's physical fragments) in page
+//! coordinates.
 
 mod box_tree;
+mod flex;
 mod inline;
+mod positioned;
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 pub use cosmic_text::{Buffer, FontSystem};
 use dom::{Document, NodeId};
-use style::{BoxSizing, ComputedStyle, Length};
+use style::{BoxSizing, ComputedStyle, Display, Length, Overflow, Sizing};
 
 use box_tree::{BlockBox, Content};
 
@@ -37,6 +41,9 @@ pub struct Paragraph {
     pub x: f32,
     pub y: f32,
     pub buffer: Buffer,
+    /// Inline boxes that paint a background or border: the element, and its border box on a
+    /// line, relative to (`x`, `y`). One per line it is on.
+    pub boxes: Vec<(NodeId, Rect)>,
 }
 
 /// Lay out the document in a `width` x `height` viewport. `None` if nothing renders.
@@ -50,11 +57,19 @@ pub fn layout(
     let mut cx = Cx {
         styles,
         fonts,
-        viewport: (width, height),
+        statics: HashMap::new(),
     };
     // The root's margins never collapse; the viewport is its containing block.
     let top = cx.used(&root, width).margin[0];
-    Some(cx.block(&root, 0.0, width, Some(height), top, true))
+    let mut fragment = cx.block(&root, 0.0, width, Some(height), top, true);
+    let viewport = Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    };
+    cx.finish_root(&root, &mut fragment, viewport);
+    Some(fragment)
 }
 
 /// A font system holding only `fonts`, with every generic family mapped to the first.
@@ -82,16 +97,17 @@ pub fn fonts_from_data(fonts: Vec<Vec<u8>>) -> FontSystem {
 pub(crate) struct Cx<'a> {
     styles: &'a [Option<ComputedStyle>],
     pub(crate) fonts: &'a mut FontSystem,
-    viewport: (f32, f32),
+    /// Where each out-of-flow box would have been in flow: its static position.
+    statics: HashMap<NodeId, (f32, f32)>,
 }
 
 /// Used box metrics in px. Sides are top, right, bottom, left.
-struct Used {
-    margin: [f32; 4],
-    border: [f32; 4],
-    padding: [f32; 4],
+pub(crate) struct Used {
+    pub(crate) margin: [f32; 4],
+    pub(crate) border: [f32; 4],
+    pub(crate) padding: [f32; 4],
     /// Content-box width.
-    width: f32,
+    pub(crate) width: f32,
 }
 
 impl<'a> Cx<'a> {
@@ -109,17 +125,11 @@ impl<'a> Cx<'a> {
 
     /// A length in px, or `None` for `auto`. Percentages are of `basis`.
     fn resolve(&self, length: Length, basis: f32) -> Option<f32> {
-        match length {
-            Length::Px(v) => Some(v),
-            Length::Percent(p) => Some(basis * p / 100.0),
-            Length::Vw(v) => Some(self.viewport.0 * v / 100.0),
-            Length::Vh(v) => Some(self.viewport.1 * v / 100.0),
-            Length::Auto => None,
-        }
+        length.px(Some(basis))
     }
 
     /// Widths and margins, CSS 2.1 §10.3.3, in a containing block `cb_width` px wide.
-    fn used(&self, b: &BlockBox, cb_width: f32) -> Used {
+    fn used(&mut self, b: &BlockBox, cb_width: f32) -> Used {
         let Some(style) = self.box_style(b) else {
             return Used {
                 margin: [0.0; 4],
@@ -128,6 +138,15 @@ impl<'a> Cx<'a> {
                 width: cb_width,
             };
         };
+        // Atomic inlines with an auto width shrink to fit (CSS 2.1 §10.3.9).
+        let shrink = matches!(
+            style.display,
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
+        ) && style.width == Length::Auto;
+        let by_content = [Some(style.width), style.max_width, Some(style.min_width)]
+            .iter()
+            .any(|l| matches!(l, Some(Length::Content(_))));
+        let intrinsic = (by_content || shrink).then(|| self.intrinsic(b));
         let resolve = |l| self.resolve(l, cb_width); // margins and padding: % of the width
         let padding = style.padding.map(|p| resolve(p).unwrap_or(0.0));
         let border = style.border_width;
@@ -141,7 +160,11 @@ impl<'a> Cx<'a> {
         let solve = |width: Option<f32>| match width {
             None => {
                 let (l, r) = (left.unwrap_or(0.0), right.unwrap_or(0.0));
-                ((cb_width - l - r - edges).max(0.0), l, r)
+                let fill = (cb_width - l - r - edges).max(0.0);
+                match intrinsic {
+                    Some((min, max)) if shrink => (fill.min(max).max(min), l, r),
+                    _ => (fill, l, r),
+                }
             }
             Some(w) => {
                 let rest = cb_width - w - edges;
@@ -155,11 +178,29 @@ impl<'a> Cx<'a> {
                 }
             }
         };
-        let (mut width, mut ml, mut mr) = solve(resolve(style.width).map(content_width));
-        if let Some(max) = style.max_width.and_then(resolve).map(content_width)
+        // A content-box width for `l`, `None` for `auto`.
+        let size = |l: Length| match (l, intrinsic) {
+            (Length::Content(kind), Some((min, max))) => Some(match kind {
+                Sizing::MinContent => min,
+                Sizing::MaxContent => max,
+                Sizing::FitContent => {
+                    let margins = left.unwrap_or(0.0) + right.unwrap_or(0.0);
+                    (cb_width - margins - edges).min(max).max(min)
+                }
+            }),
+            _ => resolve(l).map(content_width),
+        };
+        let (mut width, mut ml, mut mr) = solve(size(style.width));
+        if let Some(max) = style.max_width.and_then(size)
             && width > max
         {
             (width, ml, mr) = solve(Some(max));
+        }
+        // §10.4: min-width wins over max-width.
+        if let Some(min) = size(style.min_width)
+            && width < min
+        {
+            (width, ml, mr) = solve(Some(min));
         }
         let vertical = |l| resolve(l).unwrap_or(0.0); // auto vertical margins are 0
         Used {
@@ -173,10 +214,7 @@ impl<'a> Cx<'a> {
     /// Specified height of the content box, if definite. `%` needs a definite `cb_height`.
     fn specified_height(&self, b: &BlockBox, used: &Used, cb_height: Option<f32>) -> Option<f32> {
         let style = self.box_style(b)?;
-        let height = match style.height {
-            Length::Percent(p) => cb_height? * p / 100.0,
-            other => self.resolve(other, 0.0)?,
-        };
+        let height = style.height.px(cb_height)?;
         Some(match style.box_sizing {
             BoxSizing::ContentBox => height,
             BoxSizing::BorderBox => {
@@ -186,20 +224,125 @@ impl<'a> Cx<'a> {
         })
     }
 
+    /// A content height clamped by `min-height` and `max-height` (§10.7; min wins).
+    fn clamp_height(&self, b: &BlockBox, used: &Used, h: f32, cb_height: Option<f32>) -> f32 {
+        let Some(style) = self.box_style(b) else {
+            return h;
+        };
+        let content = |l: Length| {
+            let v = l.px(cb_height)?;
+            Some(match style.box_sizing {
+                BoxSizing::ContentBox => v,
+                BoxSizing::BorderBox => {
+                    v - used.border[0] - used.border[2] - used.padding[0] - used.padding[2]
+                }
+            })
+        };
+        let h = style
+            .max_height
+            .and_then(content)
+            .map_or(h, |max| h.min(max));
+        content(style.min_height).map_or(h, |min| h.max(min))
+    }
+
+    /// Min- and max-content widths of `b`'s content box (CSS Sizing §5).
+    /// TODO(perf): cache; text is reshaped on every call.
+    pub(crate) fn intrinsic(&mut self, b: &BlockBox) -> (f32, f32) {
+        match &b.content {
+            Content::Inline(items) => (
+                inline::widest(self, items, b.style_node, 0.0),
+                inline::widest(self, items, b.style_node, 1e7),
+            ),
+            Content::Blocks(children) => children
+                .iter()
+                .map(|c| self.outer_intrinsic(c))
+                .fold((0.0, 0.0), |(a, b), (c, d)| {
+                    (f32::max(a, c), f32::max(b, d))
+                }),
+            // TODO(spec): approximate for a flex/grid container inside a leaf: a row adds
+            // its items up, anything else stacks them.
+            Content::Items(children) => {
+                let style = self.style(b.style_node);
+                let row = matches!(
+                    style.display,
+                    style::Display::Flex | style::Display::InlineFlex
+                ) && matches!(
+                    style.flex_direction,
+                    style::FlexDirection::Row | style::FlexDirection::RowReverse
+                );
+                let wraps = style.flex_wrap != style::FlexWrap::Nowrap;
+                let gap = match style.column_gap {
+                    Length::Px(g) if row => g * children.len().saturating_sub(1) as f32,
+                    _ => 0.0,
+                };
+                let sizes: Vec<_> = children.iter().map(|c| self.outer_intrinsic(c)).collect();
+                let max_of = |f: fn(&(f32, f32)) -> f32| sizes.iter().map(f).fold(0.0, f32::max);
+                let sum_of = |f: fn(&(f32, f32)) -> f32| sizes.iter().map(f).sum::<f32>();
+                match (row, wraps) {
+                    (true, false) => (sum_of(|s| s.0) + gap, sum_of(|s| s.1) + gap),
+                    (true, true) => (max_of(|s| s.0), sum_of(|s| s.1) + gap),
+                    _ => (max_of(|s| s.0), max_of(|s| s.1)),
+                }
+            }
+        }
+    }
+
+    /// `b`'s intrinsic widths plus its own fixed margins, borders and padding.
+    fn outer_intrinsic(&mut self, b: &BlockBox) -> (f32, f32) {
+        let Some(style) = self.box_style(b) else {
+            return self.intrinsic(b);
+        };
+        let fixed = |l: Length| if let Length::Px(v) = l { v } else { 0.0 };
+        let edges = fixed(style.padding[1]) + fixed(style.padding[3]);
+        let edges = edges + style.border_width[1] + style.border_width[3];
+        let (min, max) = match style.width {
+            Length::Px(w) if style.box_sizing == BoxSizing::BorderBox => {
+                ((w - edges).max(0.0), (w - edges).max(0.0))
+            }
+            Length::Px(w) => (w, w),
+            _ => self.intrinsic(b),
+        };
+        let edges = edges + fixed(style.margin[1]) + fixed(style.margin[3]);
+        (min + edges, max + edges)
+    }
+
+    /// The content height of `b` laid out with a content box `width` wide.
+    pub(crate) fn content_height(&mut self, b: &BlockBox, width: f32) -> f32 {
+        let used = Used {
+            margin: [0.0; 4],
+            border: [0.0; 4],
+            padding: [0.0; 4],
+            width,
+        };
+        self.lay_out(b, &used, 0.0, 0.0, None, true).rect.height
+    }
+
+    /// Does `b` start a new block formatting context, so no margins collapse through it?
+    /// TODO(spec): `display: flow-root`, floats.
+    fn establishes_bfc(&self, b: &BlockBox) -> bool {
+        self.box_style(b).is_some_and(|s| {
+            s.overflow
+                .iter()
+                .any(|o| !matches!(o, Overflow::Visible | Overflow::Clip))
+        })
+    }
+
     /// Does `b`'s bottom margin collapse with its last child's?
-    fn collapses_bottom(&self, b: &BlockBox, used: &Used, is_root: bool) -> bool {
-        !is_root
+    fn collapses_bottom(&self, b: &BlockBox, used: &Used, new_bfc: bool) -> bool {
+        !new_bfc
+            && matches!(b.content, Content::Blocks(_))
             && used.border[2] == 0.0
             && used.padding[2] == 0.0
             && self.box_style(b).is_none_or(|s| s.height == Length::Auto)
     }
 
     /// `b`'s top margin after collapsing with its first descendants'.
-    fn margin_top(&self, b: &BlockBox, cb_width: f32) -> f32 {
+    fn margin_top(&mut self, b: &BlockBox, cb_width: f32) -> f32 {
         let used = self.used(b, cb_width);
         let own = used.margin[0];
+        let bfc = self.establishes_bfc(b);
         match &b.content {
-            Content::Blocks(children) if collapses_top(&used, false) => children
+            Content::Blocks(children) if collapses_top(&used, bfc) => children
                 .first()
                 .map_or(own, |c| collapse(own, self.margin_top(c, used.width))),
             _ => own,
@@ -207,11 +350,12 @@ impl<'a> Cx<'a> {
     }
 
     /// `b`'s bottom margin after collapsing with its last descendants'.
-    fn margin_bottom(&self, b: &BlockBox, cb_width: f32) -> f32 {
+    fn margin_bottom(&mut self, b: &BlockBox, cb_width: f32) -> f32 {
         let used = self.used(b, cb_width);
         let own = used.margin[2];
+        let bfc = self.establishes_bfc(b);
         match &b.content {
-            Content::Blocks(children) if self.collapses_bottom(b, &used, false) => children
+            Content::Blocks(children) if self.collapses_bottom(b, &used, bfc) => children
                 .last()
                 .map_or(own, |c| collapse(own, self.margin_bottom(c, used.width))),
             _ => own,
@@ -220,6 +364,7 @@ impl<'a> Cx<'a> {
 
     /// Lay out `b` with its border box top at `y`, in a containing block whose content box
     /// starts at `cb_x` and is `cb_width` wide (and `cb_height` tall, if definite).
+    /// `new_bfc`: `b` starts a block formatting context, so no margins collapse through it.
     fn block(
         &mut self,
         b: &BlockBox,
@@ -227,35 +372,109 @@ impl<'a> Cx<'a> {
         cb_width: f32,
         cb_height: Option<f32>,
         y: f32,
-        is_root: bool,
+        new_bfc: bool,
     ) -> Fragment {
         let used = self.used(b, cb_width);
         let x = cb_x + used.margin[3];
+        self.place(b, &used, (x, y), cb_width, cb_height, new_bfc)
+    }
+
+    /// Lay out atomic inline `b` on a line `available` px wide, its margin box's top-left at
+    /// (0, 0). Returns it and its margin box's size.
+    /// TODO(spec): absolutely positioned boxes inside get static positions from (0, 0).
+    pub(crate) fn atomic(&mut self, b: &BlockBox, available: f32) -> (Fragment, (f32, f32)) {
+        let used = self.used(b, available);
+        let origin = (used.margin[3], used.margin[0]);
+        let fragment = self.place(b, &used, origin, available, None, true);
+        let [top, right, bottom, left] = used.margin;
+        let size = (
+            left + fragment.rect.width + right,
+            top + fragment.rect.height + bottom,
+        );
+        (fragment, size)
+    }
+
+    /// Lay out `b`, sized by `used`, with its border box at `(x, y)`: then its height is
+    /// clamped, and its absolutely positioned descendants and relative offset dealt with.
+    fn place(
+        &mut self,
+        b: &BlockBox,
+        used: &Used,
+        (x, y): (f32, f32),
+        cb_width: f32,
+        cb_height: Option<f32>,
+        new_bfc: bool,
+    ) -> Fragment {
+        let height = self
+            .specified_height(b, used, cb_height)
+            .map(|h| self.clamp_height(b, used, h, cb_height));
+        let mut fragment = self.lay_out(b, used, x, y, height, new_bfc);
+        if height.is_none() {
+            // Auto height: clamping only moves the bottom edge, nothing inside.
+            let edges = used.border[0] + used.border[2] + used.padding[0] + used.padding[2];
+            let content = fragment.rect.height - edges;
+            fragment.rect.height = edges + self.clamp_height(b, used, content, cb_height);
+        }
+        self.finish(b, &mut fragment, cb_width, cb_height);
+        fragment
+    }
+
+    /// Lay out `b`'s contents with its border box at (`x`, `y`), sized by `used` and, if
+    /// definite, a content `height`.
+    pub(crate) fn lay_out(
+        &mut self,
+        b: &BlockBox,
+        used: &Used,
+        x: f32,
+        y: f32,
+        height: Option<f32>,
+        new_bfc: bool,
+    ) -> Fragment {
         let content_x = x + used.border[3] + used.padding[3];
         let content_y = y + used.border[0] + used.padding[0];
-        let height = self.specified_height(b, &used, cb_height);
+        let new_bfc = new_bfc || self.establishes_bfc(b);
+        // Out-of-flow boxes start where the in-flow box they precede does (CSS 2.1 §10.3.7).
+        let statics = |cx: &mut Self, index: usize, y: f32| {
+            for (_, oof) in b.out_of_flow.iter().filter(|(i, _)| *i == index) {
+                cx.statics
+                    .insert(oof.node.expect("elements"), (content_x, y));
+            }
+        };
 
         let mut children = Vec::new();
         let mut text = None;
+        if !matches!(b.content, Content::Blocks(_)) {
+            statics(self, 0, content_y);
+        }
         let content_height = match &b.content {
             Content::Inline(items) => match inline::layout(self, items, b.style_node, used.width) {
-                Some(buffer) => {
-                    let h = inline::height(&buffer);
+                Some(lines) => {
+                    let h = inline::height(&lines.buffer);
+                    for mut atomic in lines.atomics {
+                        positioned::translate(&mut atomic, content_x, content_y);
+                        children.push(atomic);
+                    }
                     text = Some(Paragraph {
                         x: content_x,
                         y: content_y,
-                        buffer,
+                        buffer: lines.buffer,
+                        boxes: lines.boxes,
                     });
                     h
                 }
                 None => 0.0,
             },
+            Content::Items(items) => {
+                let origin = (content_x, content_y);
+                flex::layout(self, b, items, used.width, height, origin, &mut children)
+            }
             Content::Blocks(blocks) => {
-                let collapse_top = collapses_top(&used, is_root);
-                let collapse_bottom = self.collapses_bottom(b, &used, is_root);
+                let collapse_top = collapses_top(used, new_bfc);
+                let collapse_bottom = self.collapses_bottom(b, used, new_bfc);
                 // `cursor` is the last child's bottom border edge; `pending` its bottom margin.
                 let (mut cursor, mut pending) = (content_y, 0.0);
                 for (i, child) in blocks.iter().enumerate() {
+                    statics(self, i, if i == 0 { content_y } else { cursor + pending });
                     // A first child whose margin collapsed into ours sits at our content top.
                     let gap = if i == 0 && collapse_top {
                         0.0
@@ -264,9 +483,13 @@ impl<'a> Cx<'a> {
                     };
                     let fragment =
                         self.block(child, content_x, used.width, height, cursor + gap, false);
-                    cursor = fragment.rect.y + fragment.rect.height;
+                    // Not the fragment's y: a relative offset doesn't move what follows.
+                    cursor += gap + fragment.rect.height;
                     pending = self.margin_bottom(child, used.width);
                     children.push(fragment);
+                }
+                for i in blocks.len()..=b.out_of_flow.iter().map(|(i, _)| *i).max().unwrap_or(0) {
+                    statics(self, i, cursor + pending);
                 }
                 // TODO(spec): margins collapsing through empty blocks.
                 let trailing = if collapse_bottom { 0.0 } else { pending };
@@ -298,34 +521,13 @@ impl<'a> Cx<'a> {
 }
 
 /// Does a box's top margin collapse with its first child's? (CSS 2.1 §8.3.1)
-fn collapses_top(used: &Used, is_root: bool) -> bool {
-    !is_root && used.border[0] == 0.0 && used.padding[0] == 0.0
+fn collapses_top(used: &Used, new_bfc: bool) -> bool {
+    !new_bfc && used.border[0] == 0.0 && used.padding[0] == 0.0
 }
 
 /// Two adjoining margins as one: the largest positive plus the most negative.
 fn collapse(a: f32, b: f32) -> f32 {
     a.max(b).max(0.0) + a.min(b).min(0.0)
-}
-
-/// The element whose text is at page point (`x`, `y`): for clicking links.
-pub fn hit_test(fragment: &Fragment, x: f32, y: f32) -> Option<NodeId> {
-    // Later boxes paint over earlier ones, so they are hit first.
-    if let Some(node) = fragment
-        .children
-        .iter()
-        .rev()
-        .find_map(|c| hit_test(c, x, y))
-    {
-        return Some(node);
-    }
-    let p = fragment.text.as_ref()?;
-    let (x, y) = (x - p.x, y - p.y);
-    p.buffer
-        .layout_runs()
-        .filter(|run| y >= run.line_top && y < run.line_top + run.line_height)
-        .flat_map(|run| run.glyphs.iter())
-        .find(|g| x >= g.x && x < g.x + g.w)
-        .map(|g| g.metadata)
 }
 
 /// The fragment tree: boxes with their border boxes, and each line of text.
@@ -356,6 +558,11 @@ fn dump_fragment(doc: &Document, fragment: &Fragment, depth: usize, out: &mut St
             let r = rect(p.x + left, p.y + run.line_top, run.line_w, run.line_height);
             let _ = writeln!(out, "| {pad}  line {r} {line:?}");
         }
+        for (node, r) in &p.boxes {
+            let tag = doc.tag(*node).unwrap_or("?");
+            let r = rect(p.x + r.x, p.y + r.y, r.width, r.height);
+            let _ = writeln!(out, "| {pad}  inline <{tag}> {r}");
+        }
     }
     for child in &fragment.children {
         dump_fragment(doc, child, depth + 1, out);
@@ -369,31 +576,11 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn hit_test_finds_the_element_under_a_point() {
-        let html =
-            "<body style='margin:0; font-size:10px'><p style='margin:0'>aa <a href=x>bb</a></p>";
-        let doc = dom::parse(html);
-        let styles = style::compute(&doc, &[]);
-        let ahem = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
-        let mut fonts = super::fonts_from_data(vec![ahem]);
-        let root = super::layout(&doc, &styles, &mut fonts, (800.0, 600.0)).unwrap();
-        let find = |tag| {
-            doc.descendants(dom::DOCUMENT)
-                .find(|&n| doc.tag(n) == Some(tag))
-        };
-        // Ahem glyphs are 10px squares: "aa " covers x 0..30, "bb" 30..50.
-        assert_eq!(super::hit_test(&root, 35.0, 5.0), find("a"));
-        assert_eq!(super::hit_test(&root, 5.0, 5.0), find("p"));
-        assert_eq!(super::hit_test(&root, 55.0, 5.0), None);
-        assert_eq!(super::hit_test(&root, 5.0, 15.0), None);
-    }
-
     /// The x of each glyph of the first paragraph in `body`, keyed by its character.
     fn glyph_xs(body: &str) -> Vec<(char, f32)> {
         let html = format!("<body style='margin:0; width:200px; font-size:10px'>{body}");
         let doc = dom::parse(&html);
-        let styles = style::compute(&doc, &[]);
+        let styles = style::compute(&doc, &[], &style::Device::default());
         let ahem = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
         let mut fonts = super::fonts_from_data(vec![ahem]);
         let root = super::layout(&doc, &styles, &mut fonts, (800.0, 600.0)).unwrap();
@@ -415,6 +602,14 @@ mod tests {
 
     fn x(glyphs: &[(char, f32)], ch: char) -> f32 {
         glyphs.iter().find(|(c, _)| *c == ch).unwrap().1
+    }
+
+    #[test]
+    fn calc_widths_resolve_against_the_containing_block() {
+        // body is 200px wide (see glyph_xs): 100% - 50px = 150px, pushed right by margin-left: auto.
+        let glyphs =
+            glyph_xs("<div style='width: calc(100% - 50px); margin-left: auto'><p>a</p></div>");
+        assert_eq!(x(&glyphs, 'a'), 50.0);
     }
 
     #[test]

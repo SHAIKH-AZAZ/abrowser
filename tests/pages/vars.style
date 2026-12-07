@@ -1,0 +1,68 @@
+| <html>
+|   display: block
+|   --brand: rgb(0, 100, 200)
+|   --gap: 10px
+|   --max: 300px
+|   <head>
+|     display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     font-size: 10px
+|     <div>
+|       display: block
+|       background-color: rgb(0, 100, 200)
+|       margin-top: 10px
+|       margin-right: 10px
+|       margin-bottom: 10px
+|       margin-left: 10px
+|       width: calc(100% + -20px)
+|       height: 20px
+|     <div>
+|       display: block
+|       background-color: rgb(200, 0, 0)
+|       width: calc(50% + -10px)
+|       height: 10px
+|     <div>
+|       display: block
+|       background-color: rgb(0, 128, 0)
+|       width: 300px
+|       height: 10px
+|     <div>
+|       display: block
+|       height: 10px
+|     <div>
+|       display: block
+|       background-color: rgb(128, 0, 128)
+|       height: 10px
+|     <ul>
+|       display: block
+|       margin-top: 10px
+|       margin-bottom: 10px
+|       padding-left: 40px
+|       <li>
+|         display: list-item
+|         margin-bottom: 5px
+|         padding-left: 2px
+|       <li>
+|         display: list-item
+|         color: rgb(0, 0, 255)
+|         margin-bottom: 5px
+|         padding-left: 2px
+|       <li>
+|         display: list-item
+|         padding-left: 2px
+|     <div>
+|       display: block
+|       background-color: rgb(0, 128, 128)
+|       margin-right: auto
+|       margin-left: auto
+|       width: min(calc(0% + 300px), calc(100% + -20px))
+|       height: 10px
+|       --container: min(300px, calc(100% - 2 * 10px))
+|     <div>
+|       display: block
+|       background-color: rgb(0, 0, 128)
+|       width: max(calc(0% + 100px), calc(10% + 0px))
+|       height: 10px

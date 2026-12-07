@@ -58,7 +58,8 @@ mark { background-color: yellow; color: black; }
 
 center, th { text-align: center; }
 
-/* Bidirectional text: the `dir` attribute. TODO(spec): `dir=auto`; `unicode-bidi: isolate`. */
+/* Bidirectional text: the `dir` attribute. TODO(spec): `dir=auto`; `unicode-bidi: isolate`;
+   case-insensitive values (`dir=RTL`) need the `[attr=value i]` selector flag. */
 [dir=ltr] { direction: ltr; }
 [dir=rtl] { direction: rtl; }
 td, th { padding: 1px; }

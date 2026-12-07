@@ -84,5 +84,5 @@
 |       height: 10px
 |     <div>
 |       display: block
-|       width: 25vw
-|       height: 10vh
+|       width: 200px
+|       height: 60px

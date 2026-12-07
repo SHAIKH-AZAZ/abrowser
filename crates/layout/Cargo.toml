@@ -12,3 +12,4 @@ cosmic-text = "0.19"
 fontdb = "0.23"
 # Already used by cosmic-text: which characters are right-to-left.
 unicode-bidi = "0.3"
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "calc"] }

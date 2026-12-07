@@ -246,6 +246,12 @@ fn diagnose_shows_the_certificate_and_why_it_failed() {
         );
     }
 
+    // A direct failure (no redirect) is reported once, with or without the trailing slash.
+    let no_slash = format!("https://127.0.0.1:{port}");
+    let report = net::diagnose(&Fetcher::with_roots(vec![ca.der.clone()]), &no_slash);
+    assert!(!report.contains("hop "), "{report}");
+    assert_eq!(report.matches("check ").count(), 1, "{report}");
+
     let port = serve(Some(leaf(Some(&ca), SanType::IpAddress(LOCAL), false)), ok);
     let report = net::diagnose(&Fetcher::with_roots(vec![ca.der]), &https(port));
     assert!(report.contains("names   127.0.0.1"), "{report}");

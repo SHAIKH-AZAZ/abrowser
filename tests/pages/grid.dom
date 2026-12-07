@@ -1,0 +1,75 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       "
+/* Phase 5b: grid via taffy. Ahem 10px. */
+body { margin: 0; font-size: 10px; line-height: 10px; }
+.tracks { display: grid; grid-template-columns: 100px 1fr 2fr; column-gap: 10px; margin-bottom: 10px; }
+.tracks > div { height: 10px; background: rgb(200, 0, 0); }
+.fit { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 10px; }
+.fit > div { height: 10px; background: rgb(0, 150, 0); }
+.fill { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin-bottom: 10px; }
+.fill > div { height: 10px; background: rgb(0, 0, 200); }
+.place { display: grid; grid-template-columns: repeat(4, 100px); grid-auto-rows: 20px; gap: 5px; place-items: center; margin-bottom: 10px; }
+.place > div { width: 10px; height: 10px; background: black; }
+.place > .wide { grid-column: 1 / -1; width: auto; justify-self: stretch; }
+.place > .tall { grid-row: span 2; }
+.content { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); width: 600px; }
+.content > div { background: rgb(150, 150, 0); }
+"
+|     "
+"
+|     <!--  800 - 100 - 2 gaps = 680 split 1:2: x 0, 110, 346.67; widths 100, 226.67, 453.33.  -->
+|     "
+"
+|   <body>
+|     <div>
+|       class="tracks"
+|       <div>
+|       <div>
+|       <div>
+|     "
+"
+|     <!--  3 tracks of 220 fit 800, but auto-fit drops the empty one: two 400px columns.  -->
+|     "
+"
+|     <div>
+|       class="fit"
+|       <div>
+|       <div>
+|     "
+"
+|     <!--  auto-fill keeps it: three 266.67px columns.  -->
+|     "
+"
+|     <div>
+|       class="fill"
+|       <div>
+|       <div>
+|     "
+"
+|     <!--  A full-width row, then a 2-row item; everything centred in its cell.  -->
+|     "
+"
+|     <div>
+|       class="place"
+|       <div>
+|         class="wide"
+|       <div>
+|         class="tall"
+|       <div>
+|       <div>
+|     "
+"
+|     <!--  7fr / 5fr of 600: 350 and 250; the text sets the row height.  -->
+|     "
+"
+|     <div>
+|       class="content"
+|       <div>
+|         "aa"
+|       <div>
+|         "bb bb bb"
+|     "
+"

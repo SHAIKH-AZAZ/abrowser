@@ -1,0 +1,68 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       "
+/* Phase 5a: custom properties, calc() family, @media, structural selectors. */
+:root { --gap: 10px; --brand: rgb(0, 100, 200); --max: 300px; }
+body { margin: 0; font-size: 10px; }
+/* 800 - 2*10 = 780 wide, inset by the var margin. */
+.card { width: calc(100% - 2 * var(--gap)); margin: var(--gap); height: 20px; background: var(--brand); }
+/* Missing variable: the fallback. */
+.half { width: calc(50% - var(--gap)); height: 10px; background: var(--missing, rgb(200, 0, 0)); }
+/* clamp(100px, 400px, 300px) = 300px at 800 wide. */
+.clamp { width: clamp(100px, 50vw, var(--max)); height: 10px; background: green; }
+/* Missing variable, no fallback: unset (transparent), not the earlier orange. */
+.unset { height: 10px; background: orange; background: var(--nope); }
+.narrow { height: 10px; }
+@media (max-width: 1000px) { .narrow { background: purple; } }
+@media (min-width: 1001px) { .narrow { background: red; } }
+@media print { .narrow { background: red; } }
+li:nth-child(2n) { color: blue; }
+li:not(:last-child) { margin-bottom: 5px; }
+:where(ul) li { padding-left: 2px; }
+"
+|     "
+"
+|   <body>
+|     <div>
+|       class="card"
+|     "
+"
+|     <div>
+|       class="half"
+|     "
+"
+|     <div>
+|       class="clamp"
+|     "
+"
+|     <div>
+|       class="unset"
+|     "
+"
+|     <div>
+|       class="narrow"
+|     "
+"
+|     <ul>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+|       <li>
+|         "c"
+|     "
+"
+|     <!--  min()/max() over percentages wait for layout: min(300, 800 - 20) = 300, centred at 250;
+     max(100px, 10%) = max(100, 80) = 100.  -->
+|     "
+"
+|     <div>
+|       style="--container: min(300px, calc(100% - 2 * var(--gap))); width: var(--container); margin: 0 auto; height: 10px; background: teal"
+|     "
+"
+|     <div>
+|       style="width: max(100px, 10%); height: 10px; background: navy"
+|     "
+"

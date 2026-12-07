@@ -1,0 +1,31 @@
+canvas rgb(255, 255, 255)
+rect 40,150 40x20 rgb(0, 0, 0)
+rect 0,10 50x10 rgb(0, 150, 0)
+rect 120,150 60x20 rgb(0, 200, 0)
+rrect 0,210 40x40 r=20 20 20 20 rgb(230, 230, 230)
+clip 0,210 40x40 r=20 20 20 20
+rect 0,220 40x40 rgb(200, 100, 0)
+endclip
+rrect 0,290 68x38 r=10/15 10/15 10/15 10/15 rgb(150, 200, 255)
+ring 0,290 68x38 r=10/15 10/15 10/15 10/15 w=[4.0, 4.0, 4.0, 4.0] rgb(0, 0, 150)
+clip 0,210 40x40 r=20 20 20 20
+endclip
+text 0,260 1 line(s) "hidden shown" (part hidden)
+rect 10,5 50x10 rgb(200, 0, 0)
+rect 0,30 210x5 rgb(150, 150, 150)
+rect 0,135 210x5 rgb(150, 150, 150)
+rect 0,35 5x100 rgb(150, 150, 150)
+rect 205,35 5x100 rgb(150, 150, 150)
+rect 165,45 30x20 rgb(0, 120, 200)
+rect 55,65 100x40 rgb(0, 200, 120)
+rect 5,35 50x10 rgb(0, 120, 200)
+text 5,35 1 line(s) "aa bb"
+rect 5,125 20x10 rgb(0, 120, 200)
+text 5,125 1 line(s) "cc"
+rect 0,140 60x20 rgb(255, 200, 0)
+layer 0.5
+rect 0,180 20x20 rgb(0, 0, 0)
+endlayer
+rect 780,580 20x20 rgb(200, 0, 200)
+rect 300,140 10x10 rgb(0, 0, 0)
+rect 100,140 60x20 rgb(0, 0, 200)

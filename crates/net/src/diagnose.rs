@@ -47,8 +47,10 @@ pub fn diagnose(fetcher: &Fetcher, url: &str) -> String {
         Err(e) => {
             let _ = writeln!(out, "http   failed in {}: {e}", ms(start));
             // The failure was on a redirect hop: show that hop's connection too.
-            if let Some(hop) = e.url.as_deref().filter(|&hop| hop != url)
+            // Compare parsed URLs: `https://a` and `https://a/` are the same request.
+            if let Some(hop) = e.url.as_deref()
                 && let Ok(parsed) = Url::parse(hop)
+                && Url::parse(url).ok() != Some(parsed.clone())
             {
                 let _ = writeln!(out, "hop    {hop}");
                 connect(fetcher, &parsed, &mut out);

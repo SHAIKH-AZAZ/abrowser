@@ -1,0 +1,42 @@
+canvas rgb(255, 255, 255)
+rect 0,0 800x20 rgb(230, 230, 230)
+rect 0,0 100x20 rgb(200, 0, 0)
+rect 110,0 660x20 rgb(0, 150, 0)
+rect 780,0 20x20 rgb(0, 0, 200)
+rect 0,45 50x10 rgb(200, 100, 0)
+rect 375,35 50x30 rgb(200, 100, 0)
+rect 750,45 50x10 rgb(200, 100, 0)
+rect 0,80 200x20 rgb(100, 0, 100)
+rect 0,100 200x60 rgb(100, 0, 100)
+rect 0,160 200x20 rgb(100, 0, 100)
+rect 0,190 300x10 rgb(0, 100, 150)
+rect 310,190 300x10 rgb(0, 100, 150)
+rect 0,205 300x10 rgb(0, 100, 150)
+rect 0,225 800x5 rgb(0, 0, 0)
+rect 0,250 800x5 rgb(0, 0, 0)
+rect 0,230 5x20 rgb(0, 0, 0)
+rect 795,230 5x20 rgb(0, 0, 0)
+rect 10,235 40x10 rgb(0, 0, 0)
+rect 750,235 40x10 rgb(0, 0, 0)
+rect 0,265 800x20 rgb(230, 230, 230)
+rect 60,265 20x20 rgb(0, 0, 200)
+rect 0,295 100x10 rgb(150, 150, 0)
+rect 0,305 800x40 rgb(230, 230, 230)
+rect 0,305 100x5 rgb(0, 0, 0)
+rect 0,340 100x5 rgb(0, 0, 0)
+rect 0,310 5x30 rgb(0, 0, 0)
+rect 95,310 5x30 rgb(0, 0, 0)
+rect 10,315 80x10 rgb(255, 0, 0)
+rect 10,325 80x10 rgb(0, 0, 255)
+rect 0,355 200x40 rgb(100, 0, 100)
+rect 0,395 200x15 rgb(100, 0, 100)
+rect 370,465 60x10 rgb(0, 200, 200)
+rect 0,485 20x20 rgb(200, 0, 200)
+text 780,0 1 line(s) "xx"
+text 0,265 1 line(s) "aa bb"
+text 60,265 1 line(s) "cc"
+text 110,305 1 line(s) "aa"
+text 110,315 1 line(s) "bb"
+text 130,315 1 line(s) "cc"
+text 375,465 1 line(s) "aa bb"
+text 0,485 2 line(s) "aa bb"

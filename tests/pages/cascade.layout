@@ -11,7 +11,8 @@
 |     <div> 8,176 784x20
 |       line 8,176 80x20 "kept"
 |     <div> 10,197 780x104
-|       line 52,219 200x60 "child"
+|       line 52,219 202x60 "child"
+|       inline <span> 54,224 200x45
 |     <ul> 8,321 784x40
 |       <li> 48,321 744x40
 |         anonymous 48,321 744x20

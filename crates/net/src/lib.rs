@@ -28,6 +28,7 @@ pub struct Response {
 }
 
 /// Fetches URLs, remembering which hosts the user let past a certificate error.
+#[derive(Clone)]
 pub struct Fetcher {
     verified: ureq::Agent,
     unverified: ureq::Agent,

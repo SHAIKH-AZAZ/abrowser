@@ -1,0 +1,90 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     font-size: 10px
+|     line-height: 10px
+|     width: 300px
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       <span>
+|         display: inline-block
+|         background-color: rgb(0, 120, 200)
+|         width: 30px
+|         height: 20px
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       <span>
+|         display: inline-block
+|         background-color: rgb(0, 200, 120)
+|         padding-right: 2px
+|         padding-left: 2px
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       <span>
+|         background-color: rgb(255, 220, 0)
+|         border-top-width: 2px
+|         border-top-style: solid
+|         border-top-color: rgb(200, 0, 0)
+|         margin-right: 3px
+|         padding-right: 5px
+|         border-right-width: 2px
+|         border-right-style: solid
+|         border-right-color: rgb(200, 0, 0)
+|         border-bottom-width: 2px
+|         border-bottom-style: solid
+|         border-bottom-color: rgb(200, 0, 0)
+|         margin-left: 3px
+|         padding-left: 5px
+|         border-left-width: 2px
+|         border-left-style: solid
+|         border-left-color: rgb(200, 0, 0)
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       letter-spacing: 2px
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       text-transform: uppercase
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       text-transform: capitalize
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       <a>
+|         display: inline-flex
+|         color: rgb(255, 255, 255)
+|         background-color: rgb(40, 60, 200)
+|         text-decoration-line: underline
+|         padding-top: 10px
+|         padding-right: 10px
+|         padding-bottom: 10px
+|         padding-left: 10px
+|     <p>
+|       display: block
+|       margin-bottom: 10px
+|       <span>
+|         display: inline-block
+|         background-color: rgb(0, 0, 0)
+|         width: 120px
+|         height: 10px
+|       <span>
+|         display: inline-block
+|         background-color: rgb(128, 128, 128)
+|         width: 120px
+|         height: 10px
+|       <span>
+|         display: inline-block
+|         background-color: rgb(192, 192, 192)
+|         width: 120px
+|         height: 10px

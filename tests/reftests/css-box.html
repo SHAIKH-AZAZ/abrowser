@@ -1,0 +1,17 @@
+<!doctype html>
+<title>Border-box sizing, padding and overflow clipping</title>
+<link rel="match" href="css-box.ref.html">
+<style>
+  body { margin: 0; }
+  .box {
+    box-sizing: border-box;
+    width: 100px;
+    height: 60px;
+    padding: 10px;
+    border: 5px solid black;
+    background: blue;
+    overflow: hidden;
+  }
+  .child { width: 100px; height: 15px; background: lime; }
+</style>
+<div class="box"><div class="child"></div></div>

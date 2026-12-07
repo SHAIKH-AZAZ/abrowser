@@ -1,0 +1,11 @@
+<!doctype html>
+<title>Flex and grid gaps with fixed tracks</title>
+<link rel="match" href="css-layout.ref.html">
+<style>
+  body { margin: 0; }
+  .flex { display: flex; gap: 10px; }
+  .grid { display: grid; grid-template-columns: 20px 20px; gap: 10px; }
+  .flex div, .grid div { width: 20px; height: 20px; background: green; }
+</style>
+<div class="flex"><div></div><div></div></div>
+<div class="grid"><div></div><div></div><div></div></div>

@@ -1,0 +1,11 @@
+<!doctype html>
+<title>Media queries, custom properties, calc and cascade priority</title>
+<link rel="match" href="css-cascade.ref.html">
+<style>
+  body { margin: 0; --size: 40px; --fill: green; }
+  #sample { width: calc(var(--size) + 10px); height: 20px; background: red; }
+  @media (min-width: 700px) {
+    .panel { background: var(--fill) !important; }
+  }
+</style>
+<div id="sample" class="panel"></div>

@@ -1,5 +1,7 @@
 //! A loaded page: fetch, parse, style and lay out (very roughly Chromium's `RenderFrame`).
 
+use std::cell::OnceCell;
+
 use dom::{DOCUMENT, Document};
 use layout::{FontSystem, Fragment};
 use net::{Code, Fetcher};
@@ -19,6 +21,7 @@ pub struct Page {
     /// The laid-out root box, for the viewport last passed to [`Page::layout`].
     pub root: Option<Fragment>,
     viewport: Option<(f32, f32)>,
+    display_list: OnceCell<paint::DisplayList>,
     /// Set only by [`Page::load`] when this page is a certificate interstitial: the URL
     /// whose certificate failed (maybe a redirect hop of `url`). A field, not something
     /// in the HTML, so no web page can forge it.
@@ -65,6 +68,7 @@ impl Page {
             styles: Vec::new(),
             root: None,
             viewport: None,
+            display_list: OnceCell::new(),
             proceed: None,
         }
     }
@@ -79,8 +83,18 @@ impl Page {
             // TODO(perf): restyle only when the set of matching media queries changes.
             self.styles = style::compute(&self.doc, &self.sheets, &device);
             self.root = layout::layout(&self.doc, &self.styles, fonts, viewport);
+            self.display_list.take();
             self.viewport = Some(viewport);
         }
+    }
+
+    /// Paint commands for the current layout, shared by rasterization and hit-testing.
+    pub fn display_list(&self) -> Option<&paint::DisplayList> {
+        let root = self.root.as_ref()?;
+        Some(
+            self.display_list
+                .get_or_init(|| paint::build(&self.doc, &self.styles, root)),
+        )
     }
 
     /// Height of the laid-out page, for scrolling.
@@ -101,8 +115,7 @@ impl Page {
 
     /// The absolute URL of the link at page point (`x`, `y`), if any.
     pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
-        let list = paint::build(&self.doc, &self.styles, self.root.as_ref()?);
-        let node = paint::hit_test(&list, x, y)?;
+        let node = paint::hit_test(self.display_list()?, x, y)?;
         let link = std::iter::successors(Some(node), |&n| self.doc.nodes[n].parent)
             .find(|&n| self.doc.tag(n) == Some("a") && self.doc.attr(n, "href").is_some())?;
         let href = self.doc.attr(link, "href")?.trim();
@@ -300,6 +313,25 @@ mod tests {
         assert_eq!(color(&page), 1);
         page.layout(&mut fonts, (500.0, 600.0));
         assert_eq!(color(&page), 2);
+    }
+
+    #[test]
+    fn display_list_reuses_layout_and_refreshes_on_resize() {
+        let html =
+            "<body style='margin:0'><a href=/x style='margin-left:50vw;background:red'>text</a>";
+        let mut page = Page::from_html(&Fetcher::default(), "http://x/", html);
+        let mut fonts = ahem();
+
+        page.layout(&mut fonts, (800.0, 600.0));
+        let first = page.display_list().unwrap().items.as_ptr();
+        assert_eq!(page.link_at(405.0, 5.0).as_deref(), Some("http://x/x"));
+
+        page.layout(&mut fonts, (800.0, 600.0));
+        assert_eq!(page.display_list().unwrap().items.as_ptr(), first);
+
+        page.layout(&mut fonts, (400.0, 600.0));
+        assert_eq!(page.link_at(205.0, 5.0).as_deref(), Some("http://x/x"));
+        assert_eq!(page.link_at(405.0, 5.0), None);
     }
 
     #[test]

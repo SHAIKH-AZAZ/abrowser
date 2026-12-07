@@ -1,0 +1,29 @@
+| <html> 0,0 800x200
+|   <body> 0,0 300x190
+|     <p> 0,0 300x20
+|       line 0,0 90x20 "aa  bb"
+|       <span> 30,0 30x20
+|     <p> 0,30 300x10
+|       line 0,30 64x10 "x"
+|       <span> 10,30 54x10
+|         line 12,30 50x10 "cc dd"
+|     <p> 0,50 300x10
+|       line 0,50 90x10 "xabcdey"
+|       inline <span> 13,48 64x14
+|     <p> 0,70 300x10
+|       line 0,70 36x10 "abc"
+|     <p> 0,90 300x10
+|       line 0,90 110x10 "HELLO WORLD"
+|     <p> 0,110 300x10
+|       line 0,110 160x10 "Hello Wide World"
+|     <p> 0,130 300x30
+|       line 0,130 100x30 "go "
+|       <a> 30,130 70x30
+|         anonymous 40,140 50x10
+|           line 40,140 50x10 "click"
+|     <p> 0,170 300x20
+|       line 0,170 250x10 " "
+|       line 0,180 120x10 ""
+|       <span> 0,170 120x10
+|       <span> 130,170 120x10
+|       <span> 0,180 120x10

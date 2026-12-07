@@ -1,16 +1,14 @@
 //! Inline layout: white-space processing, then shaping and line breaking with cosmic-text.
 //! Blink's `core/layout/inline/` does this itself with HarfBuzz; we delegate to cosmic-text.
 //!
-//! cosmic-text has no inline objects, so what isn't text is a placeholder character: U+034F
-//! COMBINING GRAPHEME JOINER, which shapes to nothing and joins the character before it for
-//! line breaking. Letter spacing gives it a width, and its own line height a height. An atomic
-//! inline is placed where its placeholder lands; an inline box's horizontal margin, and its
-//! border and padding, are placeholders at each end.
+//! The placeholder font gives U+FFFC (atomic inlines) and U+2063 (inline box edges)
+//! empty glyphs. Letter spacing reserves their width and per-span metrics set line height.
 
-use std::collections::HashMap;
+use std::{cmp::Reverse, collections::HashMap};
 
 use cosmic_text::{
-    Align, Attrs, Buffer, Color, Family, Metrics, Shaping, Style, UnderlineStyle, Weight, Wrap,
+    Align, Attrs, AttrsList, BidiParagraphs, Color, Family, Hinting, LayoutLine, LayoutRun,
+    Metrics, ShapeLine, Shaping, Style, UnderlineStyle, Weight, Wrap,
 };
 use dom::NodeId;
 use style::{
@@ -22,11 +20,21 @@ use crate::box_tree::{InlineItem, collapses_spaces, is_space};
 use crate::positioned::translate;
 use crate::{Cx, Fragment, Rect};
 
-const PLACEHOLDER: char = '\u{34F}';
+pub(crate) const PLACEHOLDER_FAMILY: &str = "BrowserPlaceholder";
+const OBJECT: char = '\u{FFFC}';
+const EDGE: char = '\u{2063}';
+const LRM: char = '\u{200E}';
+const RLM: char = '\u{200F}';
+
+/// Whether this character can stand for an atomic inline or an inline box edge.
+pub fn is_placeholder(c: char) -> bool {
+    matches!(c, OBJECT | EDGE)
+}
 
 /// A laid-out paragraph.
 pub struct Lines {
-    pub buffer: Buffer,
+    pub runs: Vec<TextRun>,
+    pub first_text: String,
     /// Atomic inlines, placed relative to the paragraph's top-left.
     pub atomics: Vec<Fragment>,
     /// Inline boxes with a background or border: the border box of each on each line it is
@@ -34,13 +42,46 @@ pub struct Lines {
     pub boxes: Vec<(NodeId, Rect)>,
 }
 
+/// One positioned visual line. Synthetic glyphs are removed after placing inline boxes.
+#[derive(Clone)]
+pub struct TextRun {
+    layout: LayoutLine,
+    pub text: String,
+    pub left: f32,
+    pub line_top: f32,
+    pub line_y: f32,
+    pub line_height: f32,
+    line_i: usize,
+    rtl: bool,
+}
+
+impl TextRun {
+    pub fn as_layout_run(&self) -> LayoutRun<'_> {
+        LayoutRun {
+            line_i: self.line_i,
+            text: &self.text,
+            rtl: self.rtl,
+            glyphs: &self.layout.glyphs,
+            decorations: &self.layout.decorations,
+            line_y: self.line_y,
+            line_top: self.line_top,
+            line_height: self.line_height,
+            line_w: self.layout.w,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Text,
-    /// Space for an inline box's edge, or an atomic inline's margin box.
-    Placeholder {
+    Edge {
         width: f32,
-        height: Option<f32>,
+        element: NodeId,
+        opening: bool,
+    },
+    Atomic {
+        width: f32,
+        height: f32,
     },
 }
 
@@ -73,98 +114,196 @@ pub fn layout(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) 
     }
 
     let container_style = cx.style(container);
-    set_base_direction(&mut spans, container_style.direction);
+    set_base_direction(&mut spans, container, container_style.direction);
     let strut = line_height(cx, container_style);
-    let mut buffer = Buffer::new_empty(Metrics::new(container_style.font_size, strut));
-    buffer.set_size(Some(width), None);
-    buffer.set_wrap(match container_style.white_space {
+    let wrap = match container_style.white_space {
         WhiteSpace::Nowrap | WhiteSpace::Pre => Wrap::None,
         // `overflow-wrap: normal`: a word too long for the line overflows, unbroken.
         _ => Wrap::Word,
-    });
+    };
     let align = text_align(container_style);
 
-    // Attrs borrow their family name, so resolve every span's font first. An atomic inline's
-    // placeholder is in the container's font, so it sits on the line like its text.
-    let fonts: Vec<(String, f32)> = spans
+    let container_family = font_family(cx, container_style);
+    let default = text_attrs(container_style, &container_family, container, strut);
+    // Text attrs borrow the resolved family name.
+    let families: Vec<String> = spans
         .iter()
-        .map(|span| {
-            let style = match span.kind {
-                Kind::Placeholder {
-                    height: Some(_), ..
-                } => container_style,
-                _ => cx.style(span.node),
-            };
-            let line_height = match span.kind {
-                Kind::Placeholder {
-                    height: Some(h), ..
-                } => h,
-                _ => line_height(cx, style),
-            };
-            // chisle: max with the container's line height approximates the CSS strut.
-            (font_family(cx, style), line_height.max(strut))
+        .map(|span| match span.kind {
+            Kind::Text => font_family(cx, cx.style(span.node)),
+            _ => String::new(),
         })
         .collect();
     let attrs: Vec<Attrs> = spans
         .iter()
-        .zip(&fonts)
-        .map(|(span, (family, line_height))| {
-            let style = match span.kind {
-                Kind::Text => cx.style(span.node),
-                Kind::Placeholder { height: None, .. } => cx.style(span.node),
-                Kind::Placeholder { .. } => container_style,
-            };
-            let base = Attrs::new()
-                .family(Family::Name(family))
-                .weight(Weight(style.font_weight))
-                .style(match style.font_style {
-                    FontStyle::Normal => Style::Normal,
-                    FontStyle::Italic => Style::Italic,
-                    FontStyle::Oblique => Style::Oblique,
-                })
-                .metadata(span.node)
-                .metrics(Metrics::new(style.font_size, *line_height));
-            // Letter spacing is in em.
-            let em = |px: f32| {
-                if style.font_size > 0.0 {
-                    px / style.font_size
-                } else {
-                    0.0
+        .zip(&families)
+        .map(|(span, family)| {
+            let (width, height) = match span.kind {
+                Kind::Text => {
+                    let style = cx.style(span.node);
+                    let height = line_height(cx, style).max(strut);
+                    return text_attrs(style, family, span.node, height);
                 }
+                Kind::Edge { width, element, .. } => (width, line_height(cx, cx.style(element))),
+                Kind::Atomic { width, height } => (width, height),
             };
-            match span.kind {
-                Kind::Placeholder { width, .. } => base
-                    .color(Color::rgba(0, 0, 0, 0))
-                    .letter_spacing(em(width)),
-                Kind::Text => text_attrs(base, style).letter_spacing(em(style.letter_spacing)),
-            }
+            Attrs::new()
+                .family(Family::Name(PLACEHOLDER_FAMILY))
+                .weight(Weight::NORMAL)
+                .style(Style::Normal)
+                .metrics(Metrics::new(1.0, height.max(strut)))
+                .letter_spacing(width)
+                .color(Color::rgba(0, 0, 0, 0))
+                .metadata(span.node)
         })
         .collect();
-    let default = attrs.first().cloned().unwrap_or_else(Attrs::new);
-    buffer.set_rich_text(
-        spans.iter().map(|s| s.text.as_str()).zip(attrs),
-        &default,
-        Shaping::Advanced,
-        Some(align),
-    );
-    buffer.shape_until_scroll(cx.fonts, false);
 
-    // Each atomic inline goes where its placeholder is, centred on the line.
-    // TODO(spec): `vertical-align`; the baseline is its last line's, or its bottom margin edge.
-    let mut placed = Vec::new();
-    for (node, mut fragment, (_, height)) in atomics {
-        let glyph = buffer.layout_runs().find_map(|run| {
-            let g = run.glyphs.iter().find(|g| g.metadata == node)?;
-            Some((g.x, run.line_top + (run.line_height - height) / 2.0))
-        });
-        let (x, y) = glyph.unwrap_or_default();
-        translate(&mut fragment, x, y);
-        placed.push(fragment);
+    let mut text = String::new();
+    let mut ranges = Vec::with_capacity(spans.len());
+    for span in &spans {
+        let start = text.len();
+        text.push_str(&span.text);
+        ranges.push(start..text.len());
     }
-    let boxes = inline_boxes(cx, &buffer, &chains, width);
+    let mut runs = Vec::new();
+    let mut boxes = Vec::new();
+    let mut first_text = String::new();
+    let mut line_top = 0.0;
+    let mut positions = HashMap::new();
+    for (line_i, line) in BidiParagraphs::new(&text).enumerate() {
+        // BidiParagraphs yields slices of the source with paragraph separators removed.
+        let start = line.as_ptr() as usize - text.as_ptr() as usize;
+        let end = start + line.len();
+        let mut line_attrs = AttrsList::new(&default);
+        let mut placeholders = Vec::new();
+        let first = ranges.partition_point(|r| r.end <= start);
+        for i in first..ranges.len() {
+            let range = &ranges[i];
+            if range.start >= end {
+                break;
+            }
+            let local = range.start.max(start) - start..range.end.min(end) - start;
+            line_attrs.add_span(local.clone(), &attrs[i]);
+            if spans[i].kind != Kind::Text {
+                for (offset, ch) in line[local.clone()].char_indices() {
+                    let start = local.start + offset;
+                    let range = start..start + ch.len_utf8();
+                    if !is_placeholder(ch) {
+                        let mark = attrs[i].clone().letter_spacing(0.0).metadata(container);
+                        line_attrs.add_span(range.clone(), &mark);
+                    }
+                    placeholders.push((range, ch == OBJECT));
+                }
+            }
+        }
+        let placeholder = |byte| {
+            placeholders
+                .get(placeholders.partition_point(|(range, _)| range.end <= byte))
+                .filter(|(range, _)| range.contains(&byte))
+        };
+        let mut shape = ShapeLine::new(cx.fonts, line, &line_attrs, Shaping::Advanced, 8);
+        // cosmic-text appends font runs in source order even inside an RTL word.
+        // Restore cluster order where the edge font splits the word into runs.
+        if !placeholders.is_empty() {
+            for span in shape.spans.iter_mut().filter(|span| span.level.is_rtl()) {
+                for word in &mut span.words {
+                    if word.glyphs.iter().any(|g| {
+                        placeholder(g.start).is_some() && line[g.start..].starts_with(EDGE)
+                    }) {
+                        if shape.rtl {
+                            word.glyphs.sort_by_key(|g| g.start);
+                        } else {
+                            word.glyphs.sort_by_key(|g| Reverse(g.start));
+                        }
+                    }
+                }
+            }
+        }
+        let plain_offset = |byte| {
+            byte - placeholders.partition_point(|(range, _)| range.end <= byte) * OBJECT.len_utf8()
+        };
+        let plain: String = line
+            .char_indices()
+            .filter(|&(byte, _)| placeholder(byte).is_none())
+            .map(|(_, ch)| ch)
+            .collect();
+        for mut layout in shape.layout(
+            container_style.font_size,
+            Some(width),
+            wrap,
+            Some(align),
+            None,
+            Hinting::Disabled,
+        ) {
+            let line_height = layout.line_height_opt.unwrap_or(strut);
+            let line_y = line_top
+                + (line_height - layout.max_ascent - layout.max_descent) / 2.0
+                + layout.max_ascent;
+
+            for glyph in &layout.glyphs {
+                if placeholder(glyph.start).is_some_and(|&(_, atomic)| atomic) {
+                    positions.insert(glyph.metadata, (glyph.x, line_top, line_height));
+                }
+            }
+            boxes.extend(inline_boxes(cx, &layout.glyphs, line_y, &chains, width));
+
+            let left = layout
+                .glyphs
+                .iter()
+                .map(|g| g.x)
+                .reduce(f32::min)
+                .unwrap_or(0.0);
+            let start = plain_offset(layout.glyphs.iter().map(|g| g.start).min().unwrap_or(0));
+            let end = plain_offset(layout.glyphs.iter().map(|g| g.end).max().unwrap_or(0));
+            let mut removed = Vec::new();
+            let mut index = 0;
+            layout.glyphs.retain_mut(|glyph| {
+                let synthetic = placeholder(glyph.start).is_some();
+                if synthetic {
+                    removed.push(index);
+                } else {
+                    glyph.start = plain_offset(glyph.start) - start;
+                    glyph.end = plain_offset(glyph.end) - start;
+                }
+                index += 1;
+                !synthetic
+            });
+            for span in &mut layout.decorations {
+                let map = |i| i - removed.partition_point(|&removed| removed < i);
+                span.glyph_range = map(span.glyph_range.start)..map(span.glyph_range.end);
+            }
+            runs.push(TextRun {
+                layout,
+                text: plain[start..end].into(),
+                left,
+                line_top,
+                line_y,
+                line_height,
+                line_i,
+                rtl: shape.rtl,
+            });
+            line_top += line_height;
+        }
+        if line_i == 0 {
+            first_text = plain;
+        }
+    }
+
+    boxes.sort_by_key(|&(node, _)| node); // tree order across lines
+
+    // TODO(spec): vertical-align; center the atomic margin box for now.
+    let atomics = atomics
+        .into_iter()
+        .map(|(node, mut fragment, (_, height))| {
+            if let Some(&(x, top, line_height)) = positions.get(&node) {
+                translate(&mut fragment, x, top + (line_height - height) / 2.0);
+            }
+            fragment
+        })
+        .collect();
     Some(Lines {
-        buffer,
-        atomics: placed,
+        runs,
+        first_text,
+        atomics,
         boxes,
     })
 }
@@ -183,10 +322,26 @@ fn text_align(style: &ComputedStyle) -> Align {
     }
 }
 
-fn text_attrs<'a>(attrs: Attrs<'a>, style: &ComputedStyle) -> Attrs<'a> {
+fn text_attrs<'a>(style: &ComputedStyle, family: &'a str, node: NodeId, height: f32) -> Attrs<'a> {
     let c = style.color;
     let lines = style.text_decoration;
-    let attrs = attrs.color(Color::rgba(c.r, c.g, c.b, c.a));
+    let spacing = if style.font_size > 0.0 {
+        style.letter_spacing / style.font_size
+    } else {
+        0.0
+    };
+    let attrs = Attrs::new()
+        .family(Family::Name(family))
+        .weight(Weight(style.font_weight))
+        .style(match style.font_style {
+            FontStyle::Normal => Style::Normal,
+            FontStyle::Italic => Style::Italic,
+            FontStyle::Oblique => Style::Oblique,
+        })
+        .metadata(node)
+        .metrics(Metrics::new(style.font_size, height))
+        .letter_spacing(spacing)
+        .color(Color::rgba(c.r, c.g, c.b, c.a));
     // TODO(spec): decoration colour is the decorating box's colour, not the text's.
     let attrs = if lines.underline {
         attrs.underline(UnderlineStyle::Single)
@@ -223,56 +378,49 @@ fn decorated(style: &ComputedStyle) -> bool {
 /// TODO(spec): every line's piece gets all four borders (`box-decoration-break: clone`).
 fn inline_boxes(
     cx: &mut Cx,
-    buffer: &Buffer,
+    glyphs: &[cosmic_text::LayoutGlyph],
+    line_y: f32,
     chains: &HashMap<NodeId, Vec<NodeId>>,
     width: f32,
 ) -> Vec<(NodeId, Rect)> {
-    let mut decorated_boxes: Vec<NodeId> = chains
-        .values()
-        .flatten()
-        .copied()
-        .filter(|&n| decorated(cx.style(n)))
-        .collect();
-    decorated_boxes.sort_unstable(); // tree order: parents paint first
-    decorated_boxes.dedup();
-    let mut out = Vec::new();
-    for node in decorated_boxes {
-        let style = cx.style(node);
-        let (ascent, descent) = ascent_descent(cx, style);
-        let padding = style.padding.map(|p| p.px(Some(width)).unwrap_or(0.0));
-        let [bt, _, bb, _] = style.border_width;
-        for run in buffer.layout_runs() {
-            let inside = |g: &&cosmic_text::LayoutGlyph| {
-                chains.get(&g.metadata).is_some_and(|c| c.contains(&node))
-            };
-            let range = run
-                .glyphs
-                .iter()
-                .filter(inside)
-                .fold(None, |r: Option<(f32, f32)>, g| {
-                    let (a, b) = r.unwrap_or((g.x, g.x + g.w));
-                    Some((a.min(g.x), b.max(g.x + g.w)))
-                });
-            if let Some((left, right)) = range {
-                let top = run.line_y - ascent - padding[0] - bt;
-                let bottom = run.line_y + descent + padding[2] + bb;
-                let rect = Rect {
+    let mut bounds: HashMap<NodeId, (f32, f32)> = HashMap::new();
+    for g in glyphs {
+        for &node in chains.get(&g.metadata).into_iter().flatten() {
+            let left = g.x.min(g.x + g.w);
+            let right = g.x.max(g.x + g.w);
+            let b = bounds.entry(node).or_insert((left, right));
+            *b = (b.0.min(left), b.1.max(right));
+        }
+    }
+    bounds
+        .into_iter()
+        .filter_map(|(node, (left, right))| {
+            let style = cx.style(node);
+            if !decorated(style) {
+                return None;
+            }
+            let (ascent, descent) = ascent_descent(cx, style);
+            let padding = style.padding.map(|p| p.px(Some(width)).unwrap_or(0.0));
+            let [bt, _, bb, _] = style.border_width;
+            let top = line_y - ascent - padding[0] - bt;
+            let bottom = line_y + descent + padding[2] + bb;
+            Some((
+                node,
+                Rect {
                     x: left,
                     y: top,
                     width: right - left,
                     height: bottom - top,
-                };
-                out.push((node, rect));
-            }
-        }
-    }
-    out
+                },
+            ))
+        })
+        .collect()
 }
 
 /// Make each line's bidi base direction the CSS `direction`. cosmic-text takes it from the
 /// first strong letter of each `\n`-separated paragraph (like `dir=auto`) and has no
 /// setting, so an invisible RLM or LRM mark is put first. Plain left-to-right text needs none.
-fn set_base_direction(spans: &mut Vec<Span>, direction: Direction) {
+fn set_base_direction(spans: &mut Vec<Span>, container: NodeId, direction: Direction) {
     use unicode_bidi::BidiClass::{AL, R};
     let rtl = direction == Direction::Rtl;
     let has_rtl = || {
@@ -284,18 +432,16 @@ fn set_base_direction(spans: &mut Vec<Span>, direction: Direction) {
     if !rtl && !has_rtl() {
         return;
     }
-    let mark = if rtl { '\u{200F}' } else { '\u{200E}' };
+    let mark = if rtl { RLM } else { LRM };
     for span in spans.iter_mut() {
         span.text = span.text.replace('\n', &format!("\n{mark}"));
     }
-    // Its own span: a placeholder's letter spacing would apply to the mark too.
-    if let Some(first) = spans.first() {
-        let node = first.node;
+    if !spans.is_empty() {
         spans.insert(
             0,
             Span {
                 text: mark.into(),
-                node,
+                node: container,
                 kind: Kind::Text,
             },
         );
@@ -306,25 +452,55 @@ fn set_base_direction(spans: &mut Vec<Span>, direction: Direction) {
     {
         last.text.pop();
     }
+    attach_edges(spans, mark);
+}
+
+/// Bind an edge to the bidi run on its inside. U+2063 alone can inherit the outside level.
+fn attach_edges(spans: &mut [Span], base: char) {
+    use unicode_bidi::BidiClass::{AL, AN, B, EN, L, R};
+
+    for opening in [false, true] {
+        let mut mark = base;
+        for i in 0..spans.len() {
+            let span = &mut spans[if opening { spans.len() - 1 - i } else { i }];
+            match span.kind {
+                Kind::Text => {
+                    let direction = |ch| match unicode_bidi::bidi_class(ch) {
+                        L | EN | AN => Some(LRM),
+                        R | AL => Some(RLM),
+                        B => Some(base),
+                        _ => None,
+                    };
+                    let inner = if opening {
+                        span.text.chars().find_map(direction)
+                    } else {
+                        span.text.chars().rev().find_map(direction)
+                    };
+                    mark = inner.unwrap_or(mark);
+                }
+                Kind::Atomic { .. } => mark = base,
+                Kind::Edge { opening: side, .. } if opening == side => {
+                    if opening {
+                        span.text.insert(0, mark);
+                    } else {
+                        span.text.push(mark);
+                    }
+                }
+                Kind::Edge { .. } => {}
+            }
+        }
+    }
 }
 
 /// The widest line when laid out `width` px wide: min-content at 0, max-content unbounded.
 pub fn widest(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) -> f32 {
     layout(cx, items, container, width).map_or(0.0, |lines| {
         lines
-            .buffer
-            .layout_runs()
-            .map(|run| run.line_w)
+            .runs
+            .iter()
+            .map(|run| run.layout.w)
             .fold(0.0, f32::max)
     })
-}
-
-/// Height of a laid-out paragraph.
-pub fn height(buffer: &Buffer) -> f32 {
-    buffer
-        .layout_runs()
-        .map(|run| run.line_top + run.line_height)
-        .fold(0.0, f32::max)
 }
 
 /// CSS Text §4.1: collapse spaces, drop them at line starts and ends; apply `text-transform`;
@@ -341,9 +517,14 @@ fn collapse_white_space(
     let mut open: Vec<NodeId> = Vec::new();
     let mut chains: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     chains.insert(container, Vec::new());
-    // Horizontal margin, and border plus padding, of inline box `el` on `side` (1 or 3).
-    let edges = |el: NodeId, side: usize| {
+    // Horizontal margin, and border plus padding, on the inline box's start or end side.
+    let edges = |el: NodeId, opening: bool| {
         let style = cx.style(el);
+        let side = if opening == (style.direction == Direction::Ltr) {
+            3
+        } else {
+            1
+        };
         let px = |l: style::Length| l.px(Some(width)).unwrap_or(0.0);
         let border = style.border_width[side];
         (px(style.margin[side]), border + px(style.padding[side]))
@@ -375,17 +556,17 @@ fn collapse_white_space(
             }
             // The margin belongs to the box around this one; border and padding to it.
             InlineItem::Open { el } => {
-                let (margin, inner) = edges(el, 3);
-                out.placeholder(*open.last().unwrap_or(&container), margin, None);
+                let (margin, inner) = edges(el, true);
+                out.edge(*open.last().unwrap_or(&container), el, margin, true);
                 open.push(el);
                 chains.insert(el, open.clone());
-                out.placeholder(el, inner, None);
+                out.edge(el, el, inner, true);
             }
             InlineItem::Close { el } => {
-                let (margin, inner) = edges(el, 1);
-                out.placeholder(el, inner, None);
+                let (margin, inner) = edges(el, false);
+                out.edge(el, el, inner, false);
                 open.pop();
-                out.placeholder(*open.last().unwrap_or(&container), margin, None);
+                out.edge(*open.last().unwrap_or(&container), el, margin, false);
             }
             InlineItem::Atomic(ref b) => {
                 let node = b.node.expect("atomic inlines are elements");
@@ -440,21 +621,28 @@ impl Spans {
         self.no_space_needed = false;
     }
 
-    /// A placeholder `width` px wide (and, for an atomic inline, `height` tall). Inline box
-    /// edges don't take part in white-space collapsing.
-    fn placeholder(&mut self, node: NodeId, width: f32, height: Option<f32>) {
-        if width == 0.0 && height.is_none() {
+    /// Inline box edges don't take part in white-space collapsing.
+    fn edge(&mut self, node: NodeId, element: NodeId, width: f32, opening: bool) {
+        if width == 0.0 {
             return;
         }
         self.spans.push(Span {
-            text: PLACEHOLDER.into(),
+            text: EDGE.into(),
             node,
-            kind: Kind::Placeholder { width, height },
+            kind: Kind::Edge {
+                width,
+                element,
+                opening,
+            },
         });
     }
 
     fn atomic(&mut self, node: NodeId, width: f32, height: f32) {
-        self.placeholder(node, width, Some(height));
+        self.spans.push(Span {
+            text: OBJECT.into(),
+            node,
+            kind: Kind::Atomic { width, height },
+        });
         self.in_word = false;
         self.trailing_space = false;
         self.no_space_needed = false;

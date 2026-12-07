@@ -12,7 +12,7 @@ use style::Rgba;
 use tiny_skia::Pixmap;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
@@ -31,12 +31,21 @@ const START_PAGE: &str = "<title>rustBrowser</title>
 Alt+Left: back &middot; Ctrl+R or F5: reload<br>
 Wheel, arrows, Page Up/Down, Space, Home, End: scroll</p>";
 
+struct PageLoaded {
+    request: u64,
+    page: Page,
+}
+
 struct Shell {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     fonts: FontSystem,
     cache: SwashCache,
     fetcher: net::Fetcher,
+    events: EventLoopProxy<PageLoaded>,
+    request: u64,
+    loading: Option<String>,
+    initial_url: Option<String>,
     page: Page,
     history: Vec<String>,
     scroll: f32,
@@ -47,15 +56,19 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(url: &str) -> Self {
+    fn new(events: EventLoopProxy<PageLoaded>, url: &str) -> Self {
         let fetcher = net::Fetcher::default();
         Shell {
             window: None,
             surface: None,
             fonts: system_fonts(),
             cache: SwashCache::new(),
-            page: load(&fetcher, url),
+            page: load(&fetcher, "about:start"),
             fetcher,
+            events,
+            request: 0,
+            loading: None,
+            initial_url: (url != "about:start").then(|| url.to_owned()),
             history: Vec::new(),
             scroll: 0.0,
             editing: None,
@@ -65,8 +78,8 @@ impl Shell {
     }
 
     fn navigate(&mut self, url: String) {
-        self.history.push(std::mem::take(&mut self.page.url));
-        self.open(load(&self.fetcher, &url));
+        self.history.push(self.current_url().to_owned());
+        self.start_load(url);
     }
 
     /// A clicked link. On the certificate interstitial, "Proceed" accepts the certificate
@@ -82,26 +95,62 @@ impl Shell {
 
     fn back(&mut self) {
         if let Some(url) = self.history.pop() {
-            self.open(load(&self.fetcher, &url));
+            self.start_load(url);
         }
     }
 
     fn reload(&mut self) {
-        let url = self.page.url.clone();
-        self.open(load(&self.fetcher, &url));
+        self.start_load(self.current_url().to_owned());
     }
 
-    fn open(&mut self, page: Page) {
-        self.page = page;
-        self.scroll = 0.0;
+    fn current_url(&self) -> &str {
+        self.loading.as_deref().unwrap_or(&self.page.url)
+    }
+
+    fn start_load(&mut self, url: String) {
+        self.request += 1;
+        let request = self.request;
+        let fetcher = self.fetcher.clone();
+        let events = self.events.clone();
+        let viewport = self.viewport();
+        // The worker has its own shaping caches and the same font IDs as the painter.
+        let locale = self.fonts.locale().to_owned();
+        let db = self.fonts.db().clone();
+        self.loading = Some(url.clone());
         self.editing = None;
+        self.update_title();
+        self.request_redraw();
+
+        std::thread::spawn(move || {
+            let mut page = load(&fetcher, &url);
+            if viewport.0 > 0.0 && viewport.1 > 0.0 {
+                let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
+                layout::add_placeholder_font(&mut fonts);
+                page.layout(&mut fonts, viewport);
+                page.display_list();
+            }
+            let _ = events.send_event(PageLoaded { request, page });
+        });
+    }
+
+    fn finish_load(&mut self, loaded: PageLoaded) {
+        if self.request != loaded.request || self.loading.is_none() {
+            return;
+        }
+        self.loading = None;
+        self.page = loaded.page;
+        self.scroll = 0.0;
         self.update_title();
         self.request_redraw();
     }
 
     fn update_title(&self) {
         if let Some(window) = &self.window {
-            let title = self.page.title().unwrap_or_else(|| self.page.url.clone());
+            let title = if let Some(url) = &self.loading {
+                format!("Loading {url}…")
+            } else {
+                self.page.title().unwrap_or_else(|| self.page.url.clone())
+            };
             window.set_title(&format!("{title} - rustBrowser"));
         }
     }
@@ -135,6 +184,9 @@ impl Shell {
 
     /// The link under the mouse, if any.
     fn hovered_link(&self) -> Option<String> {
+        if self.loading.is_some() {
+            return None;
+        }
         let (x, y) = self.cursor;
         let page_y = y - BAR as f32 + self.scroll;
         (page_y >= self.scroll).then(|| self.page.link_at(x, page_y))?
@@ -155,10 +207,9 @@ impl Shell {
         self.clamp_scroll();
 
         let mut pixmap = Pixmap::new(size.width, size.height).expect("non-zero size");
-        if let Some(root) = &self.page.root {
-            let list = paint::build(&self.page.doc, &self.page.styles, root);
+        if let Some(list) = self.page.display_list() {
             let origin = (0.0, BAR as f32 - self.scroll);
-            paint::raster(&list, &mut pixmap, &mut self.fonts, &mut self.cache, origin);
+            paint::raster(list, &mut pixmap, &mut self.fonts, &mut self.cache, origin);
         } else {
             pixmap.fill(tiny_skia::Color::WHITE);
         }
@@ -206,7 +257,11 @@ impl Shell {
             paint::fill_rect(pixmap, field, rgb(255, 255, 255));
         }
 
-        let text = self.editing.as_deref().unwrap_or(&self.page.url);
+        let text = self
+            .editing
+            .as_deref()
+            .or(self.loading.as_deref())
+            .unwrap_or(&self.page.url);
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(14.0, 20.0));
         buffer.set_size(Some(width - 40.0), Some(20.0));
         buffer.set_wrap(Wrap::None);
@@ -268,7 +323,11 @@ impl Shell {
     }
 }
 
-impl ApplicationHandler for Shell {
+impl ApplicationHandler<PageLoaded> for Shell {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: PageLoaded) {
+        self.finish_load(event);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes().with_title("rustBrowser");
         let window = Rc::new(event_loop.create_window(attrs).expect("create window"));
@@ -276,7 +335,11 @@ impl ApplicationHandler for Shell {
         self.surface =
             Some(softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface"));
         self.window = Some(window);
-        self.update_title();
+        if let Some(url) = self.initial_url.take() {
+            self.start_load(url);
+        } else {
+            self.update_title();
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -362,7 +425,9 @@ fn load(fetcher: &net::Fetcher, url: &str) -> Page {
 }
 
 fn run(url: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    EventLoop::new()?.run_app(&mut Shell::new(url))?;
+    let events = EventLoop::<PageLoaded>::with_user_event().build()?;
+    let mut shell = Shell::new(events.create_proxy(), url);
+    events.run_app(&mut shell)?;
     Ok(())
 }
 
@@ -395,14 +460,16 @@ fn headless(
             root.map_or_else(String::new, |r| layout::dump(&page.doc, r))
         ),
         ("--dump-paint", []) => {
-            let list = root.map(|r| paint::build(&page.doc, &page.styles, r));
-            print!("{}", list.map_or_else(String::new, |l| paint::dump(&l)));
+            print!(
+                "{}",
+                page.display_list().map_or_else(String::new, paint::dump)
+            );
         }
         ("--link-at", [x, y]) => {
             let (x, y) = (x.parse()?, y.parse()?);
-            let hit = page.root.as_ref().and_then(|root| {
-                paint::hit_test(&paint::build(&page.doc, &page.styles, root), x, y)
-            });
+            let hit = page
+                .display_list()
+                .and_then(|list| paint::hit_test(list, x, y));
             let element = hit.map_or("nothing".into(), |n| {
                 let tag = page.doc.tag(n).unwrap_or("#text");
                 let class = page.doc.attr(n, "class").unwrap_or_default();
@@ -414,10 +481,9 @@ fn headless(
         ("--screenshot", [out]) => {
             let mut pixmap = Pixmap::new(size.0, size.1).expect("size");
             pixmap.fill(tiny_skia::Color::WHITE);
-            if let Some(root) = root {
-                let list = paint::build(&page.doc, &page.styles, root);
+            if let Some(list) = page.display_list() {
                 let mut cache = SwashCache::new();
-                paint::raster(&list, &mut pixmap, &mut fonts, &mut cache, (0.0, 0.0));
+                paint::raster(list, &mut pixmap, &mut fonts, &mut cache, (0.0, 0.0));
             }
             pixmap.save_png(out)?;
             println!("saved {out}");
@@ -431,6 +497,7 @@ fn headless(
 /// (cosmic-text's defaults name fonts that may not be installed.)
 fn system_fonts() -> FontSystem {
     let mut fonts = FontSystem::new();
+    layout::add_placeholder_font(&mut fonts);
     let fc_match = |generic: &str| {
         let out = std::process::Command::new("fc-match")
             .args(["-f", "%{family[0]}", generic])

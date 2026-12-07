@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{Attribute, ExpandedName, QualName, ns, parse_document};
+use html5ever::{Attribute as ParsedAttribute, ExpandedName, QualName, ns, parse_document};
 
 /// Index into [`Document::nodes`].
 pub type NodeId = usize;
@@ -23,6 +23,21 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub data: NodeData,
+}
+
+#[derive(Debug)]
+pub struct Attribute {
+    pub name: QualName,
+    pub value: String,
+}
+
+impl From<ParsedAttribute> for Attribute {
+    fn from(attr: ParsedAttribute) -> Self {
+        Self {
+            name: attr.name,
+            value: attr.value.to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -76,7 +91,7 @@ impl Document {
         attrs
             .iter()
             .find(|a| a.name.ns == ns!() && &*a.name.local == name)
-            .map(|a| &*a.value)
+            .map(|a| a.value.as_str())
     }
 
     /// Parent, if it is an element.
@@ -272,12 +287,17 @@ impl TreeSink for Sink {
             .expanded()
     }
 
-    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+    fn create_element(
+        &self,
+        name: QualName,
+        attrs: Vec<ParsedAttribute>,
+        flags: ElementFlags,
+    ) -> Handle {
         let mut doc = self.doc.borrow_mut();
         let template_contents = flags.template.then(|| doc.push(NodeData::Fragment));
         let id = doc.push(NodeData::Element {
             name: name.clone(),
-            attrs,
+            attrs: attrs.into_iter().map(Attribute::from).collect(),
             template_contents,
         });
         Handle {
@@ -357,14 +377,14 @@ impl TreeSink for Sink {
         doc.insert(parent, Some(sibling.id), new_node);
     }
 
-    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<ParsedAttribute>) {
         if let NodeData::Element {
             attrs: existing, ..
         } = &mut self.doc.borrow_mut().nodes[target.id].data
         {
             for attr in attrs {
                 if !existing.iter().any(|e| e.name == attr.name) {
-                    existing.push(attr);
+                    existing.push(attr.into());
                 }
             }
         }

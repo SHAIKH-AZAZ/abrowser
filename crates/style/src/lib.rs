@@ -27,8 +27,8 @@ pub use properties::{
     Visibility, WhiteSpace,
 };
 use properties::{INHERITED, Pending, Prop, SIDES, Unit, Value};
-use sheet::Declaration;
 pub use sheet::Stylesheet;
+use sheet::{Declaration, Rule};
 
 static UA: LazyLock<Stylesheet> = LazyLock::new(|| Stylesheet::parse(include_str!("ua.css")));
 
@@ -577,17 +577,15 @@ pub fn compute(
     device: &Device,
 ) -> Vec<Option<ComputedStyle>> {
     let initial = ComputedStyle::initial();
-    let sheets: Vec<(&Stylesheet, bool)> = std::iter::once((&*UA, true))
+    // Keep only active rules, in cascade source order, before walking elements.
+    let active: Vec<_> = std::iter::once((&*UA, true))
         .chain(author.iter().map(|s| (s, false)))
-        .collect();
-    // Rules whose media queries match, per sheet: evaluated once, not per element.
-    let active: Vec<Vec<bool>> = sheets
-        .iter()
-        .map(|(s, _)| {
-            s.rules
+        .flat_map(|(sheet, ua)| {
+            sheet
+                .rules
                 .iter()
-                .map(|r| r.media.iter().all(|m| m.matches(device)))
-                .collect()
+                .filter(|rule| rule.media.iter().all(|m| m.matches(device)))
+                .map(move |rule| (rule, ua))
         })
         .collect();
     let mut styles: Vec<Option<ComputedStyle>> = vec![None; doc.nodes.len()];
@@ -604,7 +602,7 @@ pub fn compute(
             root_font_size,
             device,
         };
-        let style = cascade(doc, el, &sheets, &active, &cx, is_root);
+        let style = cascade(doc, el, &active, &cx, is_root);
         if is_root {
             root_font_size = style.font_size;
         }
@@ -626,27 +624,22 @@ fn level(user_agent: bool, important: bool) -> u8 {
 fn cascade(
     doc: &Document,
     el: NodeId,
-    sheets: &[(&Stylesheet, bool)],
-    active: &[Vec<bool>],
+    active: &[(&Rule, bool)],
     cx: &Context,
     is_root: bool,
 ) -> ComputedStyle {
     // Every matching declaration, keyed (level, specificity, source order).
     let mut matched: Vec<((u8, u32, usize), &Declaration)> = Vec::new();
-    let mut order = 0;
-    for (&(sheet, user_agent), active) in sheets.iter().zip(active) {
-        for (rule, _) in sheet.rules.iter().zip(active).filter(|(_, a)| **a) {
-            order += 1;
-            let specificity = rule
-                .selectors
-                .iter()
-                .filter(|s| s.matches(doc, el))
-                .map(|s| s.specificity)
-                .max();
-            if let Some(specificity) = specificity {
-                for d in &rule.declarations {
-                    matched.push(((level(user_agent, d.important), specificity, order), d));
-                }
+    for (order, &(rule, user_agent)) in active.iter().enumerate() {
+        let specificity = rule
+            .selectors
+            .iter()
+            .filter(|s| s.matches(doc, el))
+            .map(|s| s.specificity)
+            .max();
+        if let Some(specificity) = specificity {
+            for d in &rule.declarations {
+                matched.push(((level(user_agent, d.important), specificity, order), d));
             }
         }
     }
@@ -656,7 +649,7 @@ fn cascade(
         .map(|s| sheet::parse_declarations(&mut Parser::new(s)))
         .unwrap_or_default();
     for d in &inline {
-        matched.push(((level(false, d.important), u32::MAX, order + 1), d));
+        matched.push(((level(false, d.important), u32::MAX, active.len()), d));
     }
     matched.sort_by_key(|(key, _)| *key); // stable: later declarations in a rule still win
 

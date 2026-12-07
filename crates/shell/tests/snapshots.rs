@@ -105,3 +105,42 @@ fn snapshots() {
         failures.join("\n")
     );
 }
+
+/// Static reftests compare each page against independently authored expected rendering.
+#[test]
+fn html_css_reftests() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/reftests");
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    let render = |page: &Path| {
+        stages(page)
+            .into_iter()
+            .find(|(stage, _)| *stage == "png")
+            .unwrap_or_else(|| panic!("{} produced no PNG", page.display()))
+            .1
+    };
+
+    for entry in fs::read_dir(dir).unwrap() {
+        let page = entry.unwrap().path();
+        let Some(name) = page.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".html") || name.ends_with(".ref.html") {
+            continue;
+        }
+        let reference = page.with_extension("ref.html");
+        let actual = render(&page);
+        let expected = render(&reference);
+        checked += 1;
+        if !same("png", &actual, &expected) {
+            failures.push(format!(
+                "{} differs from {}",
+                page.display(),
+                reference.display()
+            ));
+        }
+    }
+
+    assert!(checked > 0, "no HTML/CSS reftests");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

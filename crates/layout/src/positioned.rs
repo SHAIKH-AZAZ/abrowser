@@ -219,6 +219,7 @@ pub(crate) fn translate(fragment: &mut Fragment, dx: f32, dy: f32) {
     fragment.rect.x += dx;
     fragment.rect.y += dy;
     if let Some(p) = &mut fragment.text {
+        let p = std::sync::Arc::make_mut(p);
         p.x += dx;
         p.y += dy;
     }

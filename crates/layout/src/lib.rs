@@ -9,6 +9,7 @@ mod positioned;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 pub use cosmic_text::{Buffer, FontSystem};
 use dom::{Document, NodeId};
@@ -32,15 +33,19 @@ pub struct Fragment {
     pub rect: Rect,
     pub children: Vec<Fragment>,
     /// The paragraph, for a block holding inline content.
-    pub text: Option<Paragraph>,
+    pub text: Option<Arc<Paragraph>>,
 }
 
+pub use inline::{TextRun, is_placeholder};
+
 /// Shaped, line-broken text. Each glyph's `metadata` is the `NodeId` it takes style from.
+#[derive(Clone)]
 pub struct Paragraph {
     /// Top-left of the content box the lines sit in.
     pub x: f32,
     pub y: f32,
-    pub buffer: Buffer,
+    pub runs: Vec<TextRun>,
+    pub first_text: String,
     /// Inline boxes that paint a background or border: the element, and its border box on a
     /// line, relative to (`x`, `y`). One per line it is on.
     pub boxes: Vec<(NodeId, Rect)>,
@@ -72,7 +77,7 @@ pub fn layout(
     Some(fragment)
 }
 
-/// A font system holding only `fonts`, with every generic family mapped to the first.
+/// A font system with `fonts` and the placeholder face, with generics mapped to the first input.
 /// Deterministic across machines: tests use it with Ahem, as Chromium's web tests do.
 pub fn fonts_from_data(fonts: Vec<Vec<u8>>) -> FontSystem {
     let mut db = fontdb::Database::new();
@@ -91,7 +96,23 @@ pub fn fonts_from_data(fonts: Vec<Vec<u8>>) -> FontSystem {
         db.set_cursive_family(&family);
         db.set_fantasy_family(&family);
     }
-    FontSystem::new_with_locale_and_db("en-US".into(), db)
+    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+    add_placeholder_font(&mut fonts);
+    fonts
+}
+
+/// Register the zero-advance face used for inline placeholders.
+pub fn add_placeholder_font(fonts: &mut FontSystem) {
+    let query = fontdb::Query {
+        families: &[fontdb::Family::Name(inline::PLACEHOLDER_FAMILY)],
+        ..fontdb::Query::default()
+    };
+    if fonts.db().query(&query).is_none() {
+        fonts
+            .db_mut()
+            .load_font_data(include_bytes!("../fonts/placeholder.ttf").to_vec());
+    }
+    debug_assert!(fonts.db().query(&query).is_some());
 }
 
 pub(crate) struct Cx<'a> {
@@ -128,7 +149,7 @@ impl<'a> Cx<'a> {
         length.px(Some(basis))
     }
 
-    /// Widths and margins, CSS 2.1 §10.3.3, in a containing block `cb_width` px wide.
+    /// Widths and margins, CSS 2.1 §10.3.3 and §10.3.9.
     fn used(&mut self, b: &BlockBox, cb_width: f32) -> Used {
         let Some(style) = self.box_style(b) else {
             return Used {
@@ -139,10 +160,11 @@ impl<'a> Cx<'a> {
             };
         };
         // Atomic inlines with an auto width shrink to fit (CSS 2.1 §10.3.9).
-        let shrink = matches!(
+        let atomic = matches!(
             style.display,
             Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
-        ) && style.width == Length::Auto;
+        );
+        let shrink = atomic && style.width == Length::Auto;
         let by_content = [Some(style.width), style.max_width, Some(style.min_width)]
             .iter()
             .any(|l| matches!(l, Some(Length::Content(_))));
@@ -166,6 +188,7 @@ impl<'a> Cx<'a> {
                     _ => (fill, l, r),
                 }
             }
+            Some(w) if atomic => (w, left.unwrap_or(0.0), right.unwrap_or(0.0)),
             Some(w) => {
                 let rest = cb_width - w - edges;
                 match (left, right) {
@@ -449,17 +472,21 @@ impl<'a> Cx<'a> {
         let content_height = match &b.content {
             Content::Inline(items) => match inline::layout(self, items, b.style_node, used.width) {
                 Some(lines) => {
-                    let h = inline::height(&lines.buffer);
+                    let h = lines
+                        .runs
+                        .last()
+                        .map_or(0.0, |r| r.line_top + r.line_height);
                     for mut atomic in lines.atomics {
                         positioned::translate(&mut atomic, content_x, content_y);
                         children.push(atomic);
                     }
-                    text = Some(Paragraph {
+                    text = Some(Arc::new(Paragraph {
                         x: content_x,
                         y: content_y,
-                        buffer: lines.buffer,
+                        runs: lines.runs,
+                        first_text: lines.first_text,
                         boxes: lines.boxes,
-                    });
+                    }));
                     h
                 }
                 None => 0.0,
@@ -546,17 +573,15 @@ fn dump_fragment(doc: &Document, fragment: &Fragment, depth: usize, out: &mut St
     let r = fragment.rect;
     let _ = writeln!(out, "| {pad}{name} {}", rect(r.x, r.y, r.width, r.height));
     if let Some(p) = &fragment.text {
-        for run in p.buffer.layout_runs() {
-            // Glyphs are in visual order, so right-to-left runs go backwards through the text.
-            let left = run.glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
-            let start = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
-            let end = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
-            let (left, line) = (
-                if left.is_finite() { left } else { 0.0 },
-                &run.text[start..end],
+        for line in &p.runs {
+            let run = line.as_layout_run();
+            let r = rect(
+                p.x + line.left,
+                p.y + run.line_top,
+                run.line_w,
+                run.line_height,
             );
-            let r = rect(p.x + left, p.y + run.line_top, run.line_w, run.line_height);
-            let _ = writeln!(out, "| {pad}  line {r} {line:?}");
+            let _ = writeln!(out, "| {pad}  line {r} {:?}", run.text);
         }
         for (node, r) in &p.boxes {
             let tag = doc.tag(*node).unwrap_or("?");
@@ -576,18 +601,150 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    /// The x of each glyph of the first paragraph in `body`, keyed by its character.
-    fn glyph_xs(body: &str) -> Vec<(char, f32)> {
-        let html = format!("<body style='margin:0; width:200px; font-size:10px'>{body}");
-        let doc = dom::parse(&html);
-        let styles = style::compute(&doc, &[], &style::Device::default());
+    fn page(html: &str) -> (dom::Document, super::Fragment) {
+        let doc = dom::parse(html);
+        let sheets = style::author_sheets(&doc, |_| None);
+        let styles = style::compute(&doc, &sheets, &style::Device::default());
         let ahem = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
         let mut fonts = super::fonts_from_data(vec![ahem]);
         let root = super::layout(&doc, &styles, &mut fonts, (800.0, 600.0)).unwrap();
+        (doc, root)
+    }
+
+    fn paragraphs<'a>(
+        doc: &dom::Document,
+        fragment: &'a super::Fragment,
+        out: &mut Vec<&'a super::Fragment>,
+    ) {
+        if fragment.node.and_then(|node| doc.tag(node)) == Some("p") {
+            out.push(fragment);
+        }
+        for child in &fragment.children {
+            paragraphs(doc, child, out);
+        }
+    }
+
+    #[test]
+    fn inline_fixture_geometry() {
+        let (doc, root) = page(include_str!("../../../tests/pages/inline.html"));
+        let mut ps = Vec::new();
+        paragraphs(&doc, &root, &mut ps);
+
+        let first = ps[0].text.as_ref().unwrap();
+        assert_eq!(first.runs.len(), 1);
+        assert_eq!(first.runs[0].line_height, 20.0);
+        assert_eq!(ps[0].children[0].rect.x, 30.0);
+        assert_eq!(ps[0].children[0].rect.y, ps[0].rect.y);
+        assert_eq!(ps[1].children[0].rect.width, 54.0);
+
+        let decorated = ps[2].text.as_ref().unwrap();
+        let border = decorated.boxes[0].1;
+        assert_eq!((border.x, border.width), (13.0, 64.0));
+        let glyphs = decorated.runs[0].as_layout_run();
+        assert_eq!(glyphs.glyphs.last().unwrap().x, 80.0);
+        assert_eq!(
+            ps[3].text.as_ref().unwrap().runs[0].as_layout_run().line_w,
+            36.0
+        );
+
+        let wrapped = ps[7].text.as_ref().unwrap();
+        assert_eq!(wrapped.runs.len(), 2);
+        let positions: Vec<_> = ps[7]
+            .children
+            .iter()
+            .map(|f| (f.rect.x, f.rect.y - ps[7].rect.y))
+            .collect();
+        assert_eq!(positions, [(0.0, 0.0), (130.0, 0.0), (0.0, 10.0)]);
+    }
+
+    #[test]
+    fn atomic_breaks_and_overflow() {
+        let (doc, root) = page(
+            "<body style='margin:0;width:40px;font-size:10px;line-height:10px'>\
+             <p>x<span style='display:inline-block;width:60px;height:10px'></span>y</p>\
+             <p style='white-space:nowrap'>x<span style='display:inline-block;width:60px;height:10px'></span>y</p>\
+             <p>x <span style='border:2px solid;padding:0 3px'>abc</span></p>\
+             <p>&#xfffc;<span style='display:inline-block;width:10px;height:10px'></span>y</p>\
+             <p><span style='display:inline-block;width:60px;min-width:30px;max-width:20px;\
+             height:30px;margin:0 auto'></span><br><br>z</p>",
+        );
+        let mut ps = Vec::new();
+        paragraphs(&doc, &root, &mut ps);
+
+        let runs = &ps[0].text.as_ref().unwrap().runs;
+        let widths: Vec<_> = runs.iter().map(|r| r.as_layout_run().line_w).collect();
+        assert_eq!(widths, [10.0, 60.0, 10.0], "{}", super::dump(&doc, &root));
+        let child = ps[0].children[0].rect;
+        assert_eq!(
+            (child.x, child.y - ps[0].rect.y, child.width),
+            (0.0, 10.0, 60.0)
+        );
+
+        let runs = &ps[1].text.as_ref().unwrap().runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].as_layout_run().line_w, 80.0);
+        assert_eq!(runs[0].text, "xy");
+        assert_eq!(runs[0].as_layout_run().glyphs[1].x, 70.0);
+        assert_eq!(ps[1].children[0].rect.x, 10.0);
+
+        let decorated = ps[2].text.as_ref().unwrap();
+        assert_eq!(decorated.runs.len(), 2);
+        assert_eq!(decorated.runs[0].text, "x");
+        assert_eq!(
+            (decorated.boxes[0].1.x, decorated.boxes[0].1.width),
+            (0.0, 40.0)
+        );
+
+        let real_marker = ps[3].text.as_ref().unwrap();
+        assert_eq!(real_marker.first_text, "\u{fffc}y");
+        assert_eq!(real_marker.runs[0].as_layout_run().glyphs.len(), 2);
+
+        let clamped = ps[4].children[0].rect;
+        assert_eq!((clamped.x, clamped.width), (0.0, 30.0));
+        let runs = &ps[4].text.as_ref().unwrap().runs;
+        let heights: Vec<_> = runs.iter().map(|r| r.line_height).collect();
+        assert_eq!(heights, [30.0, 10.0, 10.0], "{}", super::dump(&doc, &root));
+    }
+
+    #[test]
+    fn bidi_and_margins_keep_atomic_and_edge_positions() {
+        let (doc, root) = page(
+            "<body style='margin:0;width:40px;font-size:10px;line-height:10px'>\
+             <p dir=rtl>א<span style='display:inline-block;width:10px;height:10px;margin:0 2px 0 3px'></span>ב</p>\
+             <p>x <span style='border:2px solid;padding:0 3px'>אבג</span></p>\
+             <p dir=rtl>א<span style='padding:0 2px 0 5px;margin:0 3px 0 4px;background:black'>ב</span></p>",
+        );
+        let mut ps = Vec::new();
+        paragraphs(&doc, &root, &mut ps);
+
+        let rtl = ps[0].text.as_ref().unwrap();
+        assert_eq!(rtl.runs.len(), 1);
+        assert_eq!(rtl.runs[0].as_layout_run().line_w, 35.0);
+        assert_eq!(ps[0].children[0].rect.x, 18.0);
+
+        let mixed = ps[1].text.as_ref().unwrap();
+        assert_eq!(mixed.runs.len(), 2);
+        assert_eq!(mixed.runs[0].text.trim_end(), "\u{200e}x");
+        assert_eq!(mixed.boxes.len(), 1);
+        assert_eq!(mixed.boxes[0].1.width, 40.0);
+
+        let edge = ps[2].text.as_ref().unwrap().boxes[0].1;
+        assert_eq!(
+            (edge.x, edge.width),
+            (10.0, 17.0),
+            "{}",
+            super::dump(&doc, &root)
+        );
+    }
+
+    /// The x of each glyph of the first paragraph in `body`, keyed by its character.
+    fn glyph_xs(body: &str) -> Vec<(char, f32)> {
+        let html = format!("<body style='margin:0; width:200px; font-size:10px'>{body}");
+        let (_, root) = page(&html);
         let mut stack = vec![&root];
         while let Some(f) = stack.pop() {
             if let Some(p) = &f.text {
-                let run = p.buffer.layout_runs().next().unwrap();
+                let run = p.runs[0].as_layout_run();
                 return run
                     .glyphs
                     .iter()

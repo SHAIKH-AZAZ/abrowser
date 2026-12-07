@@ -1,0 +1,22 @@
+canvas rgb(255, 255, 255)
+rect 30,0 30x20 rgb(0, 120, 200)
+rect 10,30 54x10 rgb(0, 200, 120)
+rect 30,130 70x30 rgb(40, 60, 200)
+rect 0,170 120x10 rgb(0, 0, 0)
+rect 130,170 120x10 rgb(128, 128, 128)
+rect 0,180 120x10 rgb(192, 192, 192)
+text 0,0 1 line(s) "aa  bb"
+text 0,30 1 line(s) "x"
+text 12,30 1 line(s) "cc dd"
+rect 13,48 64x14 rgb(255, 220, 0)
+rect 13,48 64x2 rgb(200, 0, 0)
+rect 13,60 64x2 rgb(200, 0, 0)
+rect 13,50 2x10 rgb(200, 0, 0)
+rect 75,50 2x10 rgb(200, 0, 0)
+text 0,50 1 line(s) "xabcdey"
+text 0,70 1 line(s) "abc"
+text 0,90 1 line(s) "HELLO WORLD"
+text 0,110 1 line(s) "Hello Wide World"
+text 0,130 1 line(s) "go "
+text 40,140 1 line(s) "click"
+text 0,170 2 line(s) "  "

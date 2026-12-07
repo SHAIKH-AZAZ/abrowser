@@ -147,8 +147,10 @@ fn proceeding_skips_certificate_checks_for_that_host() {
         fetcher.fetch(&https(port)).is_err(),
         "other hosts stay checked"
     );
+    let before_proceed = fetcher.clone();
     fetcher.allow_invalid_certificate(&https(port));
-    assert_eq!(fetcher.fetch(&https(port)).unwrap().body, b"ok");
+    assert_eq!(fetcher.clone().fetch(&https(port)).unwrap().body, b"ok");
+    assert!(before_proceed.fetch(&https(port)).is_err());
 }
 
 #[test]

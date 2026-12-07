@@ -8,8 +8,11 @@
 //! stacking context's list (Blink: `PaintLayer`'s z-order lists).
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use cosmic_text::{Color, FontSystem, PhysicalGlyph, Renderer, SwashCache, render_decoration};
+use cosmic_text::{
+    Color, FontSystem, LayoutRun, PhysicalGlyph, Renderer, SwashCache, render_decoration,
+};
 use dom::{Document, NodeId};
 use layout::{Fragment, Paragraph, Rect};
 use style::{BorderStyle, ComputedStyle, Overflow, PointerEvents, Position, Rgba, Visibility};
@@ -20,7 +23,7 @@ use tiny_skia::{
 /// Horizontal and vertical radius per corner: top-left, top-right, bottom-right, bottom-left.
 pub type Radii = [(f32, f32); 4];
 
-pub enum Item<'a> {
+pub enum Item {
     /// A filled rectangle: a background, or one side of a border. `node` is whose it is, for
     /// hit-testing: `None` if it takes no clicks (`pointer-events: none`).
     Rect {
@@ -46,7 +49,7 @@ pub enum Item<'a> {
     /// Text, except glyphs styled by the `hidden` elements (`visibility: hidden`). Glyphs of
     /// `inert` elements are painted but take no clicks (`pointer-events: none`).
     Text {
-        paragraph: &'a Paragraph,
+        paragraph: Arc<Paragraph>,
         hidden: Vec<NodeId>,
         inert: Vec<NodeId>,
     },
@@ -63,10 +66,10 @@ pub enum Item<'a> {
     EndLayer,
 }
 
-pub struct DisplayList<'a> {
+pub struct DisplayList {
     /// The canvas colour, from the root element (or `<body>`) background.
     pub canvas: Rgba,
-    pub items: Vec<Item<'a>>,
+    pub items: Vec<Item>,
 }
 
 const WHITE: Rgba = Rgba {
@@ -76,11 +79,7 @@ const WHITE: Rgba = Rgba {
     a: 255,
 };
 
-pub fn build<'a>(
-    doc: &Document,
-    styles: &[Option<ComputedStyle>],
-    root: &'a Fragment,
-) -> DisplayList<'a> {
+pub fn build(doc: &Document, styles: &[Option<ComputedStyle>], root: &Fragment) -> DisplayList {
     // CSS Backgrounds §2.11.2: the root's background paints the whole canvas; if it has
     // none, an HTML `<body>`'s background does instead.
     let background = |n: NodeId| styles[n].as_ref().map(|s| s.background_color);
@@ -120,13 +119,13 @@ struct Entry<'a> {
     clips: Vec<Clip>,
 }
 
-struct Builder<'a, 's> {
+struct Builder<'s> {
     styles: &'s [Option<ComputedStyle>],
     canvas_node: Option<NodeId>,
-    items: Vec<Item<'a>>,
+    items: Vec<Item>,
 }
 
-impl<'a> Builder<'a, '_> {
+impl Builder<'_> {
     fn style(&self, f: &Fragment) -> Option<&ComputedStyle> {
         f.node.and_then(|n| self.styles[n].as_ref())
     }
@@ -179,7 +178,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Paint the stacking context `f` and everything in it.
-    fn context(&mut self, f: &'a Fragment) {
+    fn context(&mut self, f: &Fragment) {
         let opacity = self.style(f).map_or(1.0, |s| s.opacity);
         if opacity < 1.0 {
             self.items.push(Item::Layer { opacity });
@@ -204,7 +203,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The z-ordered descendants of a stacking context, below `f`.
-    fn collect(&self, f: &'a Fragment, clips: &mut Vec<Clip>, out: &mut Vec<Entry<'a>>) {
+    fn collect<'a>(&self, f: &'a Fragment, clips: &mut Vec<Clip>, out: &mut Vec<Entry<'a>>) {
         for child in &f.children {
             // `z-index` only applies to positioned boxes (TODO(spec): and flex/grid items).
             let z = self
@@ -240,7 +239,7 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    fn entry(&mut self, e: &Entry<'a>) {
+    fn entry(&mut self, e: &Entry<'_>) {
         for &(rect, radii) in &e.clips {
             self.items.push(Item::Clip { rect, radii });
         }
@@ -260,7 +259,7 @@ impl<'a> Builder<'a, '_> {
 
     /// Backgrounds and borders of `f`'s in-flow descendants, in tree order. Positioned ones
     /// and stacking contexts are entries, painted later.
-    fn flow_boxes(&mut self, f: &'a Fragment) {
+    fn flow_boxes(&mut self, f: &Fragment) {
         for child in &f.children {
             if self.positioned(child) || self.is_context(child) {
                 continue;
@@ -273,7 +272,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The text of `f` and its in-flow descendants, in tree order.
-    fn flow_text(&mut self, f: &'a Fragment) {
+    fn flow_text(&mut self, f: &Fragment) {
         if let Some(paragraph) = &f.text {
             // Inline boxes' backgrounds and borders go under the text of their line.
             // TODO(spec): and over the atomic inlines on it, which paint with the blocks.
@@ -286,8 +285,9 @@ impl<'a> Builder<'a, '_> {
                 self.decorate(node, r);
             }
             let mut nodes: Vec<NodeId> = paragraph
-                .buffer
-                .layout_runs()
+                .runs
+                .iter()
+                .map(layout::TextRun::as_layout_run)
                 .flat_map(|run| run.glyphs.iter().map(|g| g.metadata))
                 .collect();
             nodes.sort_unstable();
@@ -300,7 +300,7 @@ impl<'a> Builder<'a, '_> {
             let hidden = styled(|s| s.visibility != Visibility::Visible);
             let inert = styled(|s| s.pointer_events == PointerEvents::None);
             self.items.push(Item::Text {
-                paragraph,
+                paragraph: Arc::clone(paragraph),
                 hidden,
                 inert,
             });
@@ -569,7 +569,15 @@ pub fn raster(
                 ..
             } => {
                 let at = (p.x + origin.0, p.y + origin.1);
-                draw(target, fonts, cache, &p.buffer, at, mask, hidden);
+                draw(
+                    target,
+                    fonts,
+                    cache,
+                    p.runs.iter().map(layout::TextRun::as_layout_run),
+                    at,
+                    mask,
+                    hidden,
+                );
             }
             Item::Clip { rect, radii } => {
                 let next = path(moved(*rect, origin), *radii).and_then(|path| {
@@ -632,14 +640,22 @@ pub fn draw_text(
     x: f32,
     y: f32,
 ) {
-    draw(pixmap, fonts, cache, buffer, (x, y), None, &[]);
+    draw(
+        pixmap,
+        fonts,
+        cache,
+        buffer.layout_runs(),
+        (x, y),
+        None,
+        &[],
+    );
 }
 
-fn draw(
+fn draw<'a>(
     pixmap: &mut Pixmap,
     fonts: &mut FontSystem,
     cache: &mut SwashCache,
-    buffer: &cosmic_text::Buffer,
+    runs: impl Iterator<Item = LayoutRun<'a>>,
     (x, y): (f32, f32),
     mask: Option<&Mask>,
     hidden: &[NodeId],
@@ -652,13 +668,16 @@ fn draw(
         mask,
         offset: (x.round() as i32, y.round() as i32),
     };
-    for run in buffer.layout_runs() {
+    for run in runs {
         let top = y + run.line_top;
         if top > height || top + run.line_height < 0.0 {
             continue;
         }
         for glyph in run.glyphs.iter().filter(|g| !hidden.contains(&g.metadata)) {
             let color = glyph.color_opt.unwrap_or(Color::rgb(0, 0, 0));
+            if color.a() == 0 {
+                continue;
+            }
             renderer.glyph(glyph.physical((x, y + run.line_y), 1.0), color);
         }
         // Decorations come after glyphs, so a line-through is drawn over them.
@@ -766,8 +785,9 @@ pub fn hit_test(list: &DisplayList, x: f32, y: f32) -> Option<NodeId> {
             } => {
                 let (px, py) = (x - p.x, y - p.y);
                 let glyph = p
-                    .buffer
-                    .layout_runs()
+                    .runs
+                    .iter()
+                    .map(layout::TextRun::as_layout_run)
                     .filter(|run| py >= run.line_top && py < run.line_top + run.line_height)
                     .flat_map(|run| run.glyphs.iter())
                     .filter(|g| px >= g.x && px < g.x + g.w)
@@ -815,8 +835,8 @@ pub fn dump(list: &DisplayList) -> String {
                 hidden,
                 ..
             } => {
-                let first = p.buffer.layout_runs().next().map_or("", |run| run.text);
-                let lines = p.buffer.layout_runs().count();
+                let first = &p.first_text;
+                let lines = p.runs.len();
                 let note = if hidden.is_empty() {
                     ""
                 } else {
@@ -887,6 +907,22 @@ mod tests {
         // The z -1 child goes under its z-auto parent's background, and the in-flow box under
         // both positioned ones; the z 5 child, lifted out of its parent, comes last.
         assert_eq!(order.join(" "), "rgb(2, rgb(4, rgb(1, rgb(3, rgb(5,", "{p}");
+    }
+
+    #[test]
+    fn link_inside_atomic_inline_hit_tests_at_its_position() {
+        let (doc, styles, root) = lay_out(
+            "<body style='margin:0;font-size:10px;line-height:10px'>\
+             aa <span style='display:inline-block;width:30px;height:20px;padding:5px;box-sizing:border-box'>\
+             <a href=x>b</a></span> cc",
+        );
+        let list = build(&doc, &styles, &root);
+        let link = doc
+            .descendants(dom::DOCUMENT)
+            .find(|&n| doc.tag(n) == Some("a"));
+        assert!(link.is_some());
+        assert_eq!(hit_test(&list, 37.0, 7.0), link);
+        assert_eq!(hit_test(&list, 55.0, 7.0), None);
     }
 
     #[test]

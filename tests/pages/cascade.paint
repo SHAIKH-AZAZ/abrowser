@@ -9,6 +9,7 @@ text 8,60 1 line(s) "class wins"
 text 8,100 1 line(s) "important beats inline"
 text 8,140 1 line(s) "inline"
 text 8,176 1 line(s) "kept"
+rect 54,224 200x5 rgb(0, 128, 0)
 text 52,219 1 line(s) "child"
 text 48,321 1 line(s) "one"
 text 88,341 1 line(s) "nested"

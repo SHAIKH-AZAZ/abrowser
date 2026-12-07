@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Hidden content and explicit breaks</title>
+<link rel="match" href="html-visibility.ref.html">
+<style>
+  body { margin: 0; font: 10px/1 monospace; }
+  p { margin: 0; }
+</style>
+<p>AA<br>BB<span hidden>FAIL</span><template>FAIL</template><script type="application/json">"FAIL"</script></p>
+<dialog>FAIL</dialog>
+<p>CC</p>

@@ -1,0 +1,14 @@
+# blink/core/layout: box tree, block and inline layout, fragments.
+[package]
+name = "layout"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dom = { path = "../dom" }
+style = { path = "../style" }
+cosmic-text = "0.19"
+fontdb = "0.23"
+# Already used by cosmic-text: which characters are right-to-left.
+unicode-bidi = "0.3"

@@ -1,0 +1,13 @@
+# blink/core/paint + cc/raster: fragments -> display list -> pixels.
+[package]
+name = "paint"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dom = { path = "../dom" }
+style = { path = "../style" }
+layout = { path = "../layout" }
+cosmic-text = "0.19"
+tiny-skia = "0.12"

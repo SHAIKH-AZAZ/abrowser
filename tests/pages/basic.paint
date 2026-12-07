@@ -1,0 +1,3 @@
+canvas rgb(255, 255, 255)
+text 8,21.44 1 line(s) "Hello, rustBrowser"
+text 8,74.88 1 line(s) "A link & an entity."

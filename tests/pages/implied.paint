@@ -1,0 +1,5 @@
+canvas rgb(255, 255, 255)
+text 8,16 1 line(s) "one"
+text 8,48 1 line(s) "two"
+text 48,80 1 line(s) "a"
+text 48,96 1 line(s) "b"

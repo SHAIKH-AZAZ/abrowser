@@ -1,0 +1,10 @@
+| <html> 0,0 800x393.2
+|   <body> 160,0 480x393.2
+|     <p> 192,166 416x179.2
+|       line 200,166 400x25.6 "This domain is for use in"
+|       line 224,191.6 352x25.6 "documentation examples"
+|       line 280,217.2 240x25.6 "without needing"
+|       line 200,242.8 400x25.6 "permission. This is not a"
+|       line 200,268.4 400x25.6 "service; avoid relying on"
+|       line 256,294 288x25.6 "it for testing and"
+|       line 240,319.6 320x25.6 "monitoring purposes."

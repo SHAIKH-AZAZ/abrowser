@@ -1,0 +1,24 @@
+| <html> 0,0 800x494.6
+|   <body> 8,20 784x447.8
+|     <p> 8,20 784x20
+|       line 8,20 140x20 "id wins"
+|     <p> 8,60 784x20
+|       line 8,60 200x20 "class wins"
+|     <p> 8,100 784x20
+|       line 8,100 440x20 "important beats inline"
+|     <p> 8,140 784x24
+|       line 8,140 72x24 "inline"
+|     <div> 8,176 784x20
+|       line 8,176 80x20 "kept"
+|     <div> 10,197 780x104
+|       line 52,219 200x60 "child"
+|     <ul> 8,321 784x40
+|       <li> 48,321 744x40
+|         anonymous 48,321 744x20
+|           line 48,321 60x20 "one"
+|         <ul> 48,341 744x20
+|           <li> 88,341 704x20
+|             line 88,341 120x20 "nested"
+|     <h1> 8,387.8 784x80
+|       line 56.67,387.8 686.67x40 "Heading bold small"
+|       line 160,427.8 480x40 "link no href"

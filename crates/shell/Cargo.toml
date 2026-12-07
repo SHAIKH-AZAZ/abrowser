@@ -15,3 +15,7 @@ softbuffer = "0.4"
 net = { path = "../net" }
 dom = { path = "../dom" }
 style = { path = "../style" }
+layout = { path = "../layout" }
+paint = { path = "../paint" }
+cosmic-text = "0.19"
+tiny-skia = "0.12"

@@ -24,3 +24,4 @@
 |       margin-bottom: 16px
 |       <a>
 |         color: rgb(0, 0, 238)
+|         text-decoration-line: underline

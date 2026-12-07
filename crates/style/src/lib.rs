@@ -13,7 +13,9 @@ use std::sync::LazyLock;
 use cssparser::Parser;
 use dom::{DOCUMENT, Document, NodeId};
 
-pub use properties::{BorderStyle, Display, FontStyle, Rgba, TextAlign};
+pub use properties::{
+    BorderStyle, BoxSizing, Decorations, Direction, Display, FontStyle, Rgba, TextAlign, WhiteSpace,
+};
 use properties::{INHERITED, Prop, SIDES, Unit, Value};
 use sheet::Declaration;
 pub use sheet::Stylesheet;
@@ -50,6 +52,10 @@ pub struct ComputedStyle {
     pub font_weight: u16,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    pub white_space: WhiteSpace,
+    pub direction: Direction,
+    pub box_sizing: BoxSizing,
+    pub text_decoration: Decorations,
     pub margin: [Length; 4],
     pub padding: [Length; 4],
     pub border_width: [f32; 4],
@@ -86,6 +92,10 @@ impl ComputedStyle {
             font_weight: 400,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            white_space: WhiteSpace::Normal,
+            direction: Direction::Ltr,
+            box_sizing: BoxSizing::ContentBox,
+            text_decoration: Decorations::default(),
             margin: [Length::Px(0.0); 4],
             padding: [Length::Px(0.0); 4],
             border_width: [3.0; 4], // `medium`; zeroed while the style is `none`
@@ -109,6 +119,10 @@ impl ComputedStyle {
             Prop::FontWeight => self.font_weight = src.font_weight,
             Prop::LineHeight => self.line_height = src.line_height,
             Prop::TextAlign => self.text_align = src.text_align,
+            Prop::WhiteSpace => self.white_space = src.white_space,
+            Prop::Direction => self.direction = src.direction,
+            Prop::BoxSizing => self.box_sizing = src.box_sizing,
+            Prop::TextDecoration => self.text_decoration = src.text_decoration,
             Prop::Margin(s) => self.margin[s as usize] = src.margin[s as usize],
             Prop::Padding(s) => self.padding[s as usize] = src.padding[s as usize],
             Prop::BorderWidth(s) => self.border_width[s as usize] = src.border_width[s as usize],
@@ -166,6 +180,13 @@ impl ComputedStyle {
                 _ => {} // TODO(spec): viewport units
             },
             (Prop::TextAlign, Value::TextAlign(t)) => self.text_align = *t,
+            (Prop::WhiteSpace, Value::WhiteSpace(w)) => self.white_space = *w,
+            (Prop::Direction, Value::Direction(d)) => self.direction = *d,
+            (Prop::BoxSizing, Value::BoxSizing(b)) => self.box_sizing = *b,
+            // `none` cannot remove an ancestor's decoration: it only adds none of its own.
+            (Prop::TextDecoration, Value::Decoration(d)) => {
+                self.text_decoration = cx.parent.text_decoration.union(*d)
+            }
             (Prop::Margin(s), _) => self.margin[s as usize] = length(value),
             (Prop::Padding(s), _) => self.padding[s as usize] = length(value),
             (Prop::BorderWidth(s), _) => {
@@ -194,6 +215,10 @@ impl ComputedStyle {
             Prop::FontWeight => self.font_weight.to_string(),
             Prop::LineHeight => self.line_height.to_string(),
             Prop::TextAlign => self.text_align.to_string(),
+            Prop::WhiteSpace => self.white_space.to_string(),
+            Prop::Direction => self.direction.to_string(),
+            Prop::BoxSizing => self.box_sizing.to_string(),
+            Prop::TextDecoration => self.text_decoration.to_string(),
             Prop::Margin(s) => self.margin[s as usize].to_string(),
             Prop::Padding(s) => self.padding[s as usize].to_string(),
             Prop::BorderWidth(s) => px(self.border_width[s as usize]),
@@ -493,5 +518,42 @@ mod tests {
             parsed >= written,
             "{parsed} declarations parsed, {written} written"
         );
+    }
+
+    /// The `text-decoration-line` computed for the first `<span>` in `html`.
+    fn decoration(html: &str) -> String {
+        let doc = dom::parse(html);
+        let styles = super::compute(&doc, &[]);
+        let span = doc
+            .descendants(dom::DOCUMENT)
+            .find(|&n| doc.tag(n) == Some("span"));
+        styles[span.unwrap()]
+            .as_ref()
+            .unwrap()
+            .text_decoration
+            .to_string()
+    }
+
+    #[test]
+    fn text_decoration_parses_and_propagates() {
+        let span = |css: &str| decoration(&format!("<span style='{css}'>x</span>"));
+        assert_eq!(span(""), "none");
+        assert_eq!(
+            span("text-decoration: underline line-through"),
+            "underline line-through"
+        );
+        assert_eq!(span("text-decoration-line: overline"), "overline");
+        assert_eq!(span("text-decoration: underline dotted red"), "underline");
+        // Invalid: dropped, leaving the initial value.
+        assert_eq!(span("text-decoration: underline none"), "none");
+        assert_eq!(span("text-decoration-line: red underline"), "none");
+        // A link's underline reaches its descendants, and `none` cannot remove it.
+        let inside = "<a href=x><span style='text-decoration: none'>x</span></a>";
+        assert_eq!(decoration(inside), "underline");
+        let both = "<a href=x><span style='text-decoration: line-through'>x</span></a>";
+        assert_eq!(decoration(both), "underline line-through");
+        // The shorthand without a line resets the link's own underline.
+        let reset = "<a href=x style='text-decoration: blue'><span>x</span></a>";
+        assert_eq!(decoration(reset), "none");
     }
 }

@@ -1,0 +1,46 @@
+| <html> 0,0 800x335
+|   <body> 0,0 100x335
+|     <p> 0,0 100x10
+|       line 0,0 70x10 "aaa bbb"
+|     <p> 0,10 100x20
+|       line 0,10 90x10 "aaaa bbbb"
+|       line 0,20 40x10 "cccc"
+|     <p> 0,30 100x20
+|       line 0,30 70x10 "lots of"
+|       line 0,40 100x10 "space here"
+|     <p> 0,50 100x10
+|       line 40,50 20x10 "ab"
+|     <p> 0,60 100x20
+|       line 20,60 80x10 "ab cd ef"
+|       line 20,70 80x10 "gh ij kl"
+|     <div> 0,80 100x40
+|       anonymous 0,80 100x10
+|         line 0,80 60x10 "before"
+|       <p> 0,90 100x20
+|         line 0,90 50x10 "block"
+|         line 0,100 60x10 "inside"
+|       anonymous 0,110 100x10
+|         line 0,110 50x10 "after"
+|     <p> 0,120 100x40
+|       line 0,120 30x10 "one"
+|       line 0,130 30x10 "two"
+|       line 0,140 0x10 ""
+|       line 0,150 40x10 "four"
+|     <pre> 0,170 100x20
+|       line 0,170 150x10 "  keep   spaces"
+|       line 0,180 240x10 "second line that is long"
+|     <p> 0,200 100x60
+|       line 0,200 60x30 "big"
+|       line 0,230 50x30 "small"
+|     <p> 0,260 100x25
+|       line 0,260 8.33x25 "x"
+|     <p> 0,285 100x0
+|     <p> 0,285 100x10
+|       line 0,285 0x10 ""
+|     <p> 0,295 100x20
+|       line 0,295 10x10 "a"
+|       line 0,305 0x10 ""
+|     <p> 0,315 100x10
+|       line 0,315 130x10 "aaaaaaaaaaaaa"
+|     <p> 0,325 100x10
+|       line 0,325 80x10 "\u{200e}abc שלום"

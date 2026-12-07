@@ -47,12 +47,20 @@ b, strong { font-weight: bolder; }
 small, sub, sup { font-size: smaller; }
 big { font-size: larger; }
 code, kbd, pre, samp, tt, listing, xmp, plaintext { font-family: monospace; }
+pre, listing, xmp, plaintext { white-space: pre; }
+nobr { white-space: nowrap; }
 
 :link { color: #0000ee; }
 :visited { color: #551a8b; }
+:link, :visited, ins, u { text-decoration: underline; }
+del, s, strike { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
 
 center, th { text-align: center; }
+
+/* Bidirectional text: the `dir` attribute. TODO(spec): `dir=auto`; `unicode-bidi: isolate`. */
+[dir=ltr] { direction: ltr; }
+[dir=rtl] { direction: rtl; }
 td, th { padding: 1px; }
 
 hr {

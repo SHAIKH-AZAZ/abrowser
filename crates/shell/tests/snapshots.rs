@@ -1,17 +1,53 @@
 //! Snapshot tests for every pipeline stage. Each `tests/pages/<name>.html` has one snapshot
-//! per stage beside it (`<name>.dom`, `<name>.style`), so a break points at its stage.
+//! per stage beside it (`.dom`, `.style`, `.layout`, `.paint`, `.png`), so a break points at
+//! its stage. Pages run in an 800x600 viewport with only the Ahem font (every glyph a 1em
+//! square), like Chromium's web tests, so sizes and pixels are exact on every machine.
 //! `UPDATE_SNAPSHOTS=1 cargo test` rewrites them; review the diff before committing.
+//! A failing `.png` writes `<name>.actual.png` beside it to compare.
 
 use std::{env, fs, path::Path};
 
-/// Run the pipeline on one page and return each stage's dump.
-fn stages(page: &Path) -> Vec<(&'static str, String)> {
+use tiny_skia::Pixmap;
+
+const VIEWPORT: (u32, u32) = (800, 600);
+
+/// Run the pipeline on one page and return each stage's output.
+fn stages(page: &Path) -> Vec<(&'static str, Vec<u8>)> {
     let doc = dom::parse(&fs::read_to_string(page).unwrap());
     // Linked stylesheets are read from beside the page: tests never touch the network.
     let dir = page.parent().unwrap();
     let sheets = style::author_sheets(&doc, |href| fs::read_to_string(dir.join(href)).ok());
     let styles = style::compute(&doc, &sheets);
-    vec![("dom", doc.dump()), ("style", style::dump(&doc, &styles))]
+    let ahem = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fonts/Ahem.ttf"));
+    let mut fonts = layout::fonts_from_data(vec![ahem.unwrap()]);
+    let viewport = (VIEWPORT.0 as f32, VIEWPORT.1 as f32);
+    let root = layout::layout(&doc, &styles, &mut fonts, viewport);
+
+    let mut out = vec![
+        ("dom", doc.dump().into_bytes()),
+        ("style", style::dump(&doc, &styles).into_bytes()),
+    ];
+    if let Some(root) = root {
+        let list = paint::build(&doc, &styles, &root);
+        let mut pixmap = Pixmap::new(VIEWPORT.0, VIEWPORT.1).unwrap();
+        let mut cache = cosmic_text::SwashCache::new();
+        paint::raster(&list, &mut pixmap, &mut fonts, &mut cache, (0.0, 0.0));
+        out.push(("layout", layout::dump(&doc, &root).into_bytes()));
+        out.push(("paint", paint::dump(&list).into_bytes()));
+        out.push(("png", pixmap.encode_png().unwrap()));
+    }
+    out
+}
+
+/// Equal output: text byte for byte, images pixel for pixel (PNG encoding may vary).
+fn same(stage: &str, actual: &[u8], expected: &[u8]) -> bool {
+    if stage != "png" {
+        return actual == expected;
+    }
+    match (Pixmap::decode_png(actual), Pixmap::decode_png(expected)) {
+        (Ok(a), Ok(e)) => a.width() == e.width() && a.data() == e.data(),
+        _ => false,
+    }
 }
 
 #[test]
@@ -32,8 +68,23 @@ fn snapshots() {
                 fs::write(&snapshot, &actual).unwrap();
                 continue;
             }
-            let expected = fs::read_to_string(&snapshot).unwrap_or_default();
-            if actual != expected {
+            let expected = fs::read(&snapshot).unwrap_or_default();
+            if same(stage, &actual, &expected) {
+                continue;
+            }
+            if stage == "png" {
+                let actual_path = page.with_extension("actual.png");
+                fs::write(&actual_path, &actual).unwrap();
+                failures.push(format!(
+                    "{}: pixels differ, see {}",
+                    snapshot.display(),
+                    actual_path.display()
+                ));
+            } else {
+                let (expected, actual) = (
+                    String::from_utf8_lossy(&expected),
+                    String::from_utf8_lossy(&actual),
+                );
                 failures.push(format!(
                     "{}\n--- expected\n{expected}--- actual\n{actual}",
                     snapshot.display()

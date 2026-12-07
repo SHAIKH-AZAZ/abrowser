@@ -29,6 +29,10 @@ pub enum Prop {
     FontWeight,
     LineHeight,
     TextAlign,
+    WhiteSpace,
+    Direction,
+    BoxSizing,
+    TextDecoration,
     Margin(Side),
     Padding(Side),
     BorderWidth(Side),
@@ -40,7 +44,7 @@ pub enum Prop {
 }
 
 /// Inherited properties: an element starts with its parent's values for these.
-pub const INHERITED: [Prop; 7] = [
+pub const INHERITED: [Prop; 10] = [
     Prop::Color,
     Prop::FontFamily,
     Prop::FontSize,
@@ -48,6 +52,10 @@ pub const INHERITED: [Prop; 7] = [
     Prop::FontWeight,
     Prop::LineHeight,
     Prop::TextAlign,
+    Prop::WhiteSpace,
+    Prop::Direction,
+    // Not inherited in CSS, but decorations propagate to all descendant text: same effect.
+    Prop::TextDecoration,
 ];
 
 impl Prop {
@@ -67,6 +75,10 @@ impl Prop {
             Prop::FontWeight,
             Prop::LineHeight,
             Prop::TextAlign,
+            Prop::WhiteSpace,
+            Prop::Direction,
+            Prop::BoxSizing,
+            Prop::TextDecoration,
         ];
         for s in SIDES {
             all.extend([
@@ -93,6 +105,10 @@ impl Prop {
             Prop::FontWeight => "font-weight".into(),
             Prop::LineHeight => "line-height".into(),
             Prop::TextAlign => "text-align".into(),
+            Prop::WhiteSpace => "white-space".into(),
+            Prop::Direction => "direction".into(),
+            Prop::BoxSizing => "box-sizing".into(),
+            Prop::TextDecoration => "text-decoration-line".into(),
             Prop::Margin(s) => format!("margin-{}", side(s)),
             Prop::Padding(s) => format!("padding-{}", side(s)),
             Prop::BorderWidth(s) => format!("border-{}-width", side(s)),
@@ -138,6 +154,47 @@ keywords!(TextAlign, TEXT_ALIGN {
     "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center,
     "justify" => Justify,
 });
+keywords!(Direction, DIRECTION { "ltr" => Ltr, "rtl" => Rtl });
+keywords!(WhiteSpace, WHITE_SPACE {
+    "normal" => Normal, "nowrap" => Nowrap, "pre" => Pre, "pre-wrap" => PreWrap,
+    "pre-line" => PreLine, "break-spaces" => BreakSpaces,
+});
+keywords!(BoxSizing, BOX_SIZING { "content-box" => ContentBox, "border-box" => BorderBox });
+
+/// `text-decoration-line`, as propagated: an element's own lines plus its ancestors'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Decorations {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl Decorations {
+    pub fn union(self, other: Decorations) -> Decorations {
+        Decorations {
+            underline: self.underline || other.underline,
+            overline: self.overline || other.overline,
+            line_through: self.line_through || other.line_through,
+        }
+    }
+}
+
+impl std::fmt::Display for Decorations {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let lines = [
+            (self.underline, "underline"),
+            (self.overline, "overline"),
+            (self.line_through, "line-through"),
+        ];
+        let names: Vec<&str> = lines
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, n)| *n)
+            .collect();
+        f.write_str(if names.is_empty() { "none" } else { "" })?;
+        f.write_str(&names.join(" "))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgba {
@@ -164,6 +221,10 @@ pub enum Value {
     FontStyle(FontStyle),
     BorderStyle(BorderStyle),
     TextAlign(TextAlign),
+    WhiteSpace(WhiteSpace),
+    Direction(Direction),
+    BoxSizing(BoxSizing),
+    Decoration(Decorations),
     Color(Rgba),
     CurrentColor,
     Length(f32, Unit),
@@ -209,6 +270,7 @@ pub fn parse(name: &str, input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
         }
         "background" => vec![(Prop::BackgroundColor, value(Prop::BackgroundColor, input)?)],
         "font" => font(input)?,
+        "text-decoration" => vec![(Prop::TextDecoration, decoration(input, true)?)],
         _ => vec![(props[0], value(props[0], input)?)],
     };
     input.expect_exhausted()?;
@@ -236,6 +298,10 @@ fn longhands(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
+        "white-space" => vec![Prop::WhiteSpace],
+        "direction" => vec![Prop::Direction],
+        "box-sizing" => vec![Prop::BoxSizing],
+        "text-decoration" | "text-decoration-line" => vec![Prop::TextDecoration],
         "font" => vec![
             Prop::FontStyle,
             Prop::FontWeight,
@@ -286,6 +352,10 @@ fn value(prop: Prop, input: &mut Parser) -> Result<Value> {
         Prop::FontStyle => match_ident(input, FONT_STYLE).map(Value::FontStyle),
         Prop::BorderStyle(_) => match_ident(input, BORDER_STYLE).map(Value::BorderStyle),
         Prop::TextAlign => match_ident(input, TEXT_ALIGN).map(Value::TextAlign),
+        Prop::WhiteSpace => match_ident(input, WHITE_SPACE).map(Value::WhiteSpace),
+        Prop::Direction => match_ident(input, DIRECTION).map(Value::Direction),
+        Prop::BoxSizing => match_ident(input, BOX_SIZING).map(Value::BoxSizing),
+        Prop::TextDecoration => decoration(input, false),
         Prop::Color | Prop::BackgroundColor | Prop::BorderColor(_) => color(input),
         Prop::FontFamily => families(input),
         Prop::FontSize => input
@@ -478,6 +548,58 @@ fn font(input: &mut Parser) -> Result<Vec<(Prop, Value)>> {
         (Prop::LineHeight, line_height),
         (Prop::FontFamily, family),
     ])
+}
+
+/// `none | [underline || overline || line-through]`. The `text-decoration` shorthand also
+/// takes a style and colour. TODO(spec): those are parsed but not yet used.
+fn decoration(input: &mut Parser, shorthand: bool) -> Result<Value> {
+    let mut lines = Decorations::default();
+    // `other`: the shorthand's style or colour was given.
+    let (mut any, mut none, mut other) = (false, false, false);
+    loop {
+        let line = input.try_parse(|i| {
+            match_ident(
+                i,
+                &[
+                    ("none", 0),
+                    ("underline", 1),
+                    ("overline", 2),
+                    ("line-through", 3),
+                ],
+            )
+        });
+        match line {
+            Ok(0) => none = true,
+            Ok(1) => lines.underline = true,
+            Ok(2) => lines.overline = true,
+            Ok(_) => lines.line_through = true,
+            Err(_) => {
+                let styles = [
+                    ("solid", ()),
+                    ("double", ()),
+                    ("dotted", ()),
+                    ("dashed", ()),
+                    ("wavy", ()),
+                ];
+                if shorthand
+                    && (input.try_parse(|i| match_ident(i, &styles)).is_ok()
+                        || input.try_parse(color).is_ok())
+                {
+                    other = true;
+                    continue;
+                }
+                break;
+            }
+        }
+        any |= line != Ok(0);
+    }
+    match (any, none) {
+        (true, true) => Err(ParseError::custom(())),
+        (true, false) => Ok(Value::Decoration(lines)),
+        // A shorthand without a line, like `text-decoration: red`, resets it to `none`.
+        (false, _) if none || other => Ok(Value::Decoration(Decorations::default())),
+        (false, _) => Err(ParseError::custom(())),
+    }
 }
 
 fn families(input: &mut Parser) -> Result<Value> {

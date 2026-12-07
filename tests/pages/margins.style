@@ -1,0 +1,88 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     <div>
+|       display: block
+|       margin-bottom: 20px
+|       height: 10px
+|     <div>
+|       display: block
+|       margin-top: 30px
+|       height: 10px
+|     <section>
+|       display: block
+|       margin-top: 10px
+|       margin-bottom: 10px
+|       <p>
+|         display: block
+|         margin-top: 20px
+|         margin-bottom: 20px
+|         height: 10px
+|     <div>
+|       display: block
+|       margin-top: 5px
+|       <div>
+|         display: block
+|         margin-top: 15px
+|         <p>
+|           display: block
+|           margin-top: 25px
+|           margin-bottom: 25px
+|           height: 10px
+|     <div>
+|       display: block
+|       margin-top: -10px
+|       height: 10px
+|     <section>
+|       display: block
+|       margin-top: 10px
+|       padding-top: 1px
+|       <p>
+|         display: block
+|         margin-top: 20px
+|         margin-bottom: 16px
+|         height: 10px
+|     <div>
+|       display: block
+|       margin-right: auto
+|       margin-left: auto
+|       width: 200px
+|       height: 10px
+|     <div>
+|       display: block
+|       border-top-width: 5px
+|       border-top-style: solid
+|       margin-right: auto
+|       padding-right: 10px
+|       border-right-width: 5px
+|       border-right-style: solid
+|       border-bottom-width: 5px
+|       border-bottom-style: solid
+|       margin-left: auto
+|       padding-left: 10px
+|       border-left-width: 5px
+|       border-left-style: solid
+|       height: 10px
+|       max-width: 300px
+|     <div>
+|       display: block
+|       box-sizing: border-box
+|       padding-top: 10%
+|       border-top-style: solid
+|       padding-right: 10%
+|       border-right-style: solid
+|       padding-bottom: 10%
+|       border-bottom-style: solid
+|       padding-left: 10%
+|       border-left-style: solid
+|       width: 50%
+|       height: 10px
+|     <div>
+|       display: block
+|       width: 25vw
+|       height: 10vh

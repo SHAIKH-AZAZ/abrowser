@@ -8,3 +8,10 @@ rust-version.workspace = true
 [dependencies]
 ureq = "3.6"
 url = "2.5"
+# Same rustls and crypto provider as ureq: for classifying errors and `--dump-net`.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs"] }
+webpki-roots = "1.0"
+x509-parser = "0.18"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

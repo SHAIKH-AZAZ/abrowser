@@ -1,0 +1,64 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     font-size: 10px
+|     width: 100px
+|     <p>
+|       display: block
+|     <p>
+|       display: block
+|     <p>
+|       display: block
+|       <b>
+|         font-weight: 700
+|     <p>
+|       display: block
+|       text-align: center
+|     <p>
+|       display: block
+|       text-align: right
+|     <div>
+|       display: block
+|       <p>
+|         display: block
+|     <p>
+|       display: block
+|       <br>
+|       <br>
+|       <br>
+|       <br>
+|     <pre>
+|       display: block
+|       font-family: monospace
+|       white-space: pre
+|       margin-top: 10px
+|       margin-bottom: 10px
+|     <p>
+|       display: block
+|       font-size: 20px
+|       line-height: 1.5
+|       <span>
+|         font-size: 10px
+|     <p>
+|       display: block
+|       line-height: 25px
+|       <small>
+|         font-size: 8.33px
+|     <p>
+|       display: block
+|     <p>
+|       display: block
+|       <br>
+|     <p>
+|       display: block
+|       <br>
+|       <br>
+|     <p>
+|       display: block
+|     <p>
+|       display: block

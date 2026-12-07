@@ -1,0 +1,6 @@
+| <html> 0,0 800x106.88
+|   <body> 8,21.44 784x69.44
+|     <h1> 8,21.44 784x32
+|       line 8,21.44 576x32 "Hello, rustBrowser"
+|     <p> 8,74.88 784x16
+|       line 8,74.88 304x16 "A link & an entity."

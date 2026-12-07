@@ -1,0 +1,96 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       "
+/* Ahem: every glyph, space included, is a 1em square; line-height: normal is 1em. */
+body { margin: 0; font-size: 10px; width: 100px; }
+p { margin: 0; }
+"
+|     "
+"
+|   <body>
+|     <p>
+|       "aaa bbb"
+|     "
+"
+|     <p>
+|       "aaaa bbbb cccc"
+|     "
+"
+|     <p>
+|       "  lots   of
+   "
+|       <b>
+|         " space "
+|       "  here  "
+|     "
+"
+|     <p>
+|       style="text-align: center"
+|       "ab"
+|     "
+"
+|     <p>
+|       style="text-align: right"
+|       "ab cd ef gh ij kl"
+|     "
+"
+|     <div>
+|       "before"
+|       <p>
+|         "block inside"
+|       "after"
+|     "
+"
+|     <p>
+|       "one"
+|       <br>
+|       "two"
+|       <br>
+|       <br>
+|       "four"
+|       <br>
+|     "
+"
+|     <pre>
+|       "  keep   spaces
+second line that is long"
+|     "
+"
+|     <p>
+|       style="font-size: 20px; line-height: 1.5"
+|       "big "
+|       <span>
+|         style="font-size: 10px"
+|         "small"
+|     "
+"
+|     <p>
+|       style="line-height: 25px"
+|       <small>
+|         "x"
+|     "
+"
+|     <p>
+|       "   "
+|     "
+"
+|     <p>
+|       <br>
+|     "
+"
+|     <p>
+|       "a"
+|       <br>
+|       <br>
+|     "
+"
+|     <p>
+|       "aaaaaaaaaaaaa"
+|     "
+"
+|     <p>
+|       "abc שלום"
+|     "
+"

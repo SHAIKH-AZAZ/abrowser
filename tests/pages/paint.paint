@@ -1,0 +1,10 @@
+canvas rgb(255, 255, 238)
+rect 10,10 100x40 rgb(0, 128, 255)
+rect 10,60 80x40 rgba(0, 0, 0, 0.25)
+rect 10,60 80x10 rgb(255, 0, 0)
+rect 10,90 80x10 rgb(0, 0, 255)
+rect 10,70 10x20 rgb(255, 165, 0)
+rect 80,70 10x20 rgb(0, 128, 0)
+rect 10,160 780x20 rgb(204, 255, 204)
+text 10,120 1 line(s) "li nk go ne text"
+text 10,160 1 line(s) "ABC"

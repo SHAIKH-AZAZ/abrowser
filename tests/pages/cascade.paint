@@ -1,0 +1,15 @@
+canvas rgb(250, 250, 250)
+rect 10,197 780x104 rgb(238, 238, 238)
+rect 10,197 780x2 rgb(0, 128, 0)
+rect 10,299 780x2 rgb(0, 128, 0)
+rect 10,199 2x100 rgb(255, 0, 0)
+rect 788,199 2x100 rgb(0, 128, 0)
+text 8,20 1 line(s) "id wins"
+text 8,60 1 line(s) "class wins"
+text 8,100 1 line(s) "important beats inline"
+text 8,140 1 line(s) "inline"
+text 8,176 1 line(s) "kept"
+text 52,219 1 line(s) "child"
+text 48,321 1 line(s) "one"
+text 88,341 1 line(s) "nested"
+text 8,387.8 2 line(s) "Heading bold small link no href"

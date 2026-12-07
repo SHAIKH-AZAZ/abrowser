@@ -1,0 +1,53 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <style>
+|       "
+/* <body>'s background paints the whole canvas (the root has none). */
+body { margin: 10px; background: #ffe; font-size: 20px; }
+.box { width: 100px; height: 40px; background: rgb(0, 128, 255); }
+.borders {
+  width: 60px; height: 20px; margin-top: 10px;
+  border: 10px solid; border-color: red green blue orange;
+  background: rgba(0, 0, 0, 0.25);
+}
+/* Negative margin pulls the next box up over this text: the text still paints on top. */
+.under { height: 20px; }
+.over { height: 20px; margin-top: -20px; background: #cfc; }
+"
+|     "
+"
+|   <body>
+|     <div>
+|       class="box"
+|     "
+"
+|     <div>
+|       class="borders"
+|     "
+"
+|     <!--  Ahem glyphs are solid blocks that hide decorations: the spaces show them.  -->
+|     "
+"
+|     <p>
+|       <a>
+|         href="#"
+|         "li nk"
+|       " "
+|       <s>
+|         "go ne"
+|       " "
+|       <span>
+|         style="color: purple"
+|         "text"
+|     "
+"
+|     <div>
+|       class="under"
+|       "ABC"
+|     "
+"
+|     <div>
+|       class="over"
+|     "
+"

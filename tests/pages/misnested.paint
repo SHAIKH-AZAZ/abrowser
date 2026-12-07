@@ -1,0 +1,4 @@
+canvas rgb(255, 255, 255)
+text 8,16 1 line(s) "bold-italicitalic"
+text 8,48 1 line(s) "ab"
+text 9,65 1 line(s) "cell"

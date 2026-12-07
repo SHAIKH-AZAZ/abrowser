@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<style>
+body { margin: 0; }
+div, p, section { height: 10px; }
+.auto { height: auto; }
+</style>
+<!-- Siblings: 20 and 30 collapse to 30. -->
+<div style="margin-bottom: 20px"></div>
+<div style="margin-top: 30px"></div>
+<!-- Parent and first/last child: 10 and 20 collapse to 20, outside the parent. -->
+<section class="auto" style="margin: 10px 0"><p style="margin: 20px 0"></p></section>
+<!-- Three deep: 5, 15, 25 collapse to 25. Then a negative sibling margin: 25 + -10. -->
+<div class="auto" style="margin-top: 5px"><div class="auto" style="margin-top: 15px"><p style="margin: 25px 0"></p></div></div>
+<div style="margin-top: -10px"></div>
+<!-- Padding stops parent-child collapsing. -->
+<section class="auto" style="padding-top: 1px; margin-top: 10px"><p style="margin-top: 20px"></p></section>
+<!-- Widths: auto margins centre a fixed width; max-width; border-box; percentages. -->
+<div style="width: 200px; margin: 0 auto"></div>
+<div style="max-width: 300px; margin-left: auto; margin-right: auto; padding: 0 10px; border: 5px solid"></div>
+<div style="width: 50%; padding: 10%; box-sizing: border-box; border: 0 solid"></div>
+<div style="height: 10vh; width: 25vw"></div>

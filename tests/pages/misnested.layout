@@ -1,0 +1,11 @@
+| <html> 0,0 800x90
+|   <body> 8,16 784x66
+|     <p> 8,16 784x16
+|       line 8,16 272x16 "bold-italicitalic"
+|     anonymous 8,48 784x16
+|       line 8,48 32x16 "ab"
+|     <table> 8,64 784x18
+|       <tbody> 8,64 784x18
+|         <tr> 8,64 784x18
+|           <td> 8,64 784x18
+|             line 9,65 64x16 "cell"

@@ -1,0 +1,14 @@
+# chrome/browser: the window, URL bar and event loop.
+[package]
+name = "shell"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rustbrowser"
+path = "src/main.rs"
+
+[dependencies]
+winit = "0.30"
+softbuffer = "0.4"

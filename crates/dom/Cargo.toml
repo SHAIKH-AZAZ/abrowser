@@ -1,0 +1,9 @@
+# blink/core/html/parser + core/dom: HTML -> arena DOM tree.
+[package]
+name = "dom"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+html5ever = "0.40"

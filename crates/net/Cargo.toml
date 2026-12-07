@@ -1,0 +1,9 @@
+# //net: fetch bytes for a URL.
+[package]
+name = "net"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ureq = "3.6"

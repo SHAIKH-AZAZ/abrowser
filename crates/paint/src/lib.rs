@@ -246,21 +246,27 @@ impl Builder<'_> {
         if e.context {
             self.context(e.fragment);
         } else {
-            self.own(e.fragment);
-            let clipped = self.push_clip(self.clip(e.fragment));
-            self.flow_boxes(e.fragment);
-            self.flow_text(e.fragment);
-            self.pop_clip(clipped);
+            self.flow_unit(e.fragment);
         }
         for _ in &e.clips {
             self.items.push(Item::EndClip);
         }
     }
 
+    /// The box and its in-flow contents, painted together.
+    fn flow_unit(&mut self, f: &Fragment) {
+        self.own(f);
+        let clipped = self.push_clip(self.clip(f));
+        self.flow_boxes(f);
+        self.flow_text(f);
+        self.pop_clip(clipped);
+    }
+
     /// Backgrounds and borders of `f`'s in-flow descendants, in tree order. Positioned ones
-    /// and stacking contexts are entries, painted later.
+    /// and stacking contexts are entries. Atomic inlines paint with the paragraph.
     fn flow_boxes(&mut self, f: &Fragment) {
-        for child in &f.children {
+        let atomic_count = f.text.as_ref().map_or(0, |p| p.atomic_count);
+        for child in &f.children[atomic_count..] {
             if self.positioned(child) || self.is_context(child) {
                 continue;
             }
@@ -273,9 +279,8 @@ impl Builder<'_> {
 
     /// The text of `f` and its in-flow descendants, in tree order.
     fn flow_text(&mut self, f: &Fragment) {
+        let mut children = f.children.iter();
         if let Some(paragraph) = &f.text {
-            // Inline boxes' backgrounds and borders go under the text of their line.
-            // TODO(spec): and over the atomic inlines on it, which paint with the blocks.
             for &(node, r) in &paragraph.boxes {
                 let r = Rect {
                     x: paragraph.x + r.x,
@@ -283,6 +288,11 @@ impl Builder<'_> {
                     ..r
                 };
                 self.decorate(node, r);
+            }
+            for child in children.by_ref().take(paragraph.atomic_count) {
+                if !self.positioned(child) && !self.is_context(child) {
+                    self.flow_unit(child);
+                }
             }
             let mut nodes: Vec<NodeId> = paragraph
                 .runs
@@ -305,7 +315,7 @@ impl Builder<'_> {
                 inert,
             });
         }
-        for child in &f.children {
+        for child in children {
             if self.positioned(child) || self.is_context(child) {
                 continue;
             }
@@ -907,6 +917,35 @@ mod tests {
         // The z -1 child goes under its z-auto parent's background, and the in-flow box under
         // both positioned ones; the z 5 child, lifted out of its parent, comes last.
         assert_eq!(order.join(" "), "rgb(2, rgb(4, rgb(1, rgb(3, rgb(5,", "{p}");
+    }
+
+    #[test]
+    fn atomic_inline_paints_between_inline_background_and_text() {
+        let (doc, styles, root) = lay_out(
+            "<body style='margin:0;font-size:10px;line-height:10px'>\
+             <span style='background:red'><span style='display:inline-block;background:blue'>\
+             <span style='display:block;background:green'>x</span></span>y</span>",
+        );
+        let list = build(&doc, &styles, &root);
+        let order: Vec<_> = list
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Rect { color, .. } => color.to_string(),
+                Item::Text { paragraph, .. } => paragraph.first_text.clone(),
+                _ => panic!("unexpected paint item"),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "rgb(255, 0, 0)",
+                "rgb(0, 0, 255)",
+                "rgb(0, 128, 0)",
+                "x",
+                "y"
+            ]
+        );
     }
 
     #[test]

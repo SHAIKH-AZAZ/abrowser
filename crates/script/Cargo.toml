@@ -1,0 +1,10 @@
+# Blink bindings/core/v8: classic script execution.
+[package]
+name = "script"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dom = { path = "../dom" }
+v8 = "158.0.0"

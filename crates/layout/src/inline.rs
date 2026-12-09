@@ -94,17 +94,29 @@ struct Span {
 
 /// Lay out a paragraph `width` px wide. `None` if it has no content at all.
 pub fn layout(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) -> Option<Lines> {
+    layout_with_basis(cx, items, container, width, Some(width))
+}
+
+fn layout_with_basis(
+    cx: &mut Cx,
+    items: &[InlineItem],
+    container: NodeId,
+    width: f32,
+    basis: Option<f32>,
+) -> Option<Lines> {
     // Atomic inlines first: their placeholders take their size.
     let mut atomics = Vec::new();
     for item in items {
         if let InlineItem::Atomic(b) = item {
             let node = b.node.expect("atomic inlines are elements");
-            let (fragment, size) = cx.atomic(b, width);
+            let (fragment, size) = cx.atomic(b, width, basis);
             atomics.push((node, fragment, size));
         }
     }
     let sizes: HashMap<NodeId, (f32, f32)> = atomics.iter().map(|(n, _, s)| (*n, *s)).collect();
-    let (mut spans, chains) = collapse_white_space(cx, items, container, width, &sizes);
+    let mut open_order = HashMap::new();
+    let (mut spans, chains) =
+        collapse_white_space(cx, items, container, basis, &sizes, &mut open_order);
     // A paragraph with a forced break (`<p><br></p>`) still has one, empty, line.
     let has_break = items
         .iter()
@@ -186,6 +198,10 @@ pub fn layout(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) 
             if spans[i].kind != Kind::Text {
                 for (offset, ch) in line[local.clone()].char_indices() {
                     let start = local.start + offset;
+                    debug_assert!(
+                        ch.len_utf8() == OBJECT.len_utf8(),
+                        "plain_offset assumes all synthetic characters are three bytes"
+                    );
                     let range = start..start + ch.len_utf8();
                     if !is_placeholder(ch) {
                         let mark = attrs[i].clone().letter_spacing(0.0).metadata(container);
@@ -244,7 +260,7 @@ pub fn layout(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) 
                     positions.insert(glyph.metadata, (glyph.x, line_top, line_height));
                 }
             }
-            boxes.extend(inline_boxes(cx, &layout.glyphs, line_y, &chains, width));
+            boxes.extend(inline_boxes(cx, &layout.glyphs, line_y, &chains, basis));
 
             let left = layout
                 .glyphs
@@ -288,7 +304,7 @@ pub fn layout(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) 
         }
     }
 
-    boxes.sort_by_key(|&(node, _)| node); // tree order across lines
+    boxes.sort_by_key(|&(node, _)| open_order[&node]);
 
     // TODO(spec): vertical-align; center the atomic margin box for now.
     let atomics = atomics
@@ -381,7 +397,7 @@ fn inline_boxes(
     glyphs: &[cosmic_text::LayoutGlyph],
     line_y: f32,
     chains: &HashMap<NodeId, Vec<NodeId>>,
-    width: f32,
+    basis: Option<f32>,
 ) -> Vec<(NodeId, Rect)> {
     let mut bounds: HashMap<NodeId, (f32, f32)> = HashMap::new();
     for g in glyphs {
@@ -400,7 +416,7 @@ fn inline_boxes(
                 return None;
             }
             let (ascent, descent) = ascent_descent(cx, style);
-            let padding = style.padding.map(|p| p.px(Some(width)).unwrap_or(0.0));
+            let padding = style.padding.map(|p| p.px(basis).unwrap_or(0.0));
             let [bt, _, bb, _] = style.border_width;
             let top = line_y - ascent - padding[0] - bt;
             let bottom = line_y + descent + padding[2] + bb;
@@ -494,7 +510,8 @@ fn attach_edges(spans: &mut [Span], base: char) {
 
 /// The widest line when laid out `width` px wide: min-content at 0, max-content unbounded.
 pub fn widest(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) -> f32 {
-    layout(cx, items, container, width).map_or(0.0, |lines| {
+    // CSS Sizing §5.2.1: cyclic percentage widths are auto, margins and padding zero.
+    layout_with_basis(cx, items, container, width, None).map_or(0.0, |lines| {
         lines
             .runs
             .iter()
@@ -506,12 +523,14 @@ pub fn widest(cx: &mut Cx, items: &[InlineItem], container: NodeId, width: f32) 
 /// CSS Text §4.1: collapse spaces, drop them at line starts and ends; apply `text-transform`;
 /// put placeholders for boxes. Returns the spans, and for each element with text or a
 /// placeholder in them, the inline boxes it is inside (itself too, if it is one).
+/// Records each inline box's opening order.
 fn collapse_white_space(
     cx: &Cx,
     items: &[InlineItem],
     container: NodeId,
-    width: f32,
+    basis: Option<f32>,
     atomics: &HashMap<NodeId, (f32, f32)>,
+    open_order: &mut HashMap<NodeId, usize>,
 ) -> (Vec<Span>, HashMap<NodeId, Vec<NodeId>>) {
     let mut out = Spans::default();
     let mut open: Vec<NodeId> = Vec::new();
@@ -525,11 +544,11 @@ fn collapse_white_space(
         } else {
             1
         };
-        let px = |l: style::Length| l.px(Some(width)).unwrap_or(0.0);
+        let px = |l: style::Length| l.px(basis).unwrap_or(0.0);
         let border = style.border_width[side];
         (px(style.margin[side]), border + px(style.padding[side]))
     };
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         match *item {
             InlineItem::LineBreak { style } => out.line_break(style),
             InlineItem::Text { ref text, style } => {
@@ -556,6 +575,7 @@ fn collapse_white_space(
             }
             // The margin belongs to the box around this one; border and padding to it.
             InlineItem::Open { el } => {
+                open_order.insert(el, index);
                 let (margin, inner) = edges(el, true);
                 out.edge(*open.last().unwrap_or(&container), el, margin, true);
                 open.push(el);
@@ -754,4 +774,36 @@ fn query_font(cx: &Cx, style: &ComputedStyle) -> Option<fontdb::ID> {
         },
         stretch: fontdb::Stretch::Normal,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_boxes_follow_open_order() {
+        let style = ComputedStyle::initial();
+        let mut decorated = style.clone();
+        decorated.background_color.a = 255;
+        let styles = [Some(style), Some(decorated.clone()), Some(decorated)];
+        let ahem = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
+        let mut cx = Cx {
+            styles: &styles,
+            fonts: &mut crate::fonts_from_data(vec![ahem]),
+            statics: HashMap::new(),
+        };
+        let items = [
+            InlineItem::Open { el: 2 },
+            InlineItem::Open { el: 1 },
+            InlineItem::Text {
+                style: 1,
+                text: "x".into(),
+            },
+            InlineItem::Close { el: 1 },
+            InlineItem::Close { el: 2 },
+        ];
+        let lines = layout(&mut cx, &items, 0, 100.0).unwrap();
+        let nodes: Vec<_> = lines.boxes.iter().map(|&(node, _)| node).collect();
+        assert_eq!(nodes, [2, 1]);
+    }
 }

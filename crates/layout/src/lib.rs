@@ -46,6 +46,8 @@ pub struct Paragraph {
     pub y: f32,
     pub runs: Vec<TextRun>,
     pub first_text: String,
+    /// The first `atomic_count` children of the owning fragment are atomic inlines.
+    pub atomic_count: usize,
     /// Inline boxes that paint a background or border: the element, and its border box on a
     /// line, relative to (`x`, `y`). One per line it is on.
     pub boxes: Vec<(NodeId, Rect)>,
@@ -144,13 +146,12 @@ impl<'a> Cx<'a> {
         b.node.map(|n| self.style(n))
     }
 
-    /// A length in px, or `None` for `auto`. Percentages are of `basis`.
-    fn resolve(&self, length: Length, basis: f32) -> Option<f32> {
-        length.px(Some(basis))
-    }
-
     /// Widths and margins, CSS 2.1 §10.3.3 and §10.3.9.
     fn used(&mut self, b: &BlockBox, cb_width: f32) -> Used {
+        self.used_with_basis(b, cb_width, Some(cb_width))
+    }
+
+    fn used_with_basis(&mut self, b: &BlockBox, cb_width: f32, basis: Option<f32>) -> Used {
         let Some(style) = self.box_style(b) else {
             return Used {
                 margin: [0.0; 4],
@@ -164,12 +165,13 @@ impl<'a> Cx<'a> {
             style.display,
             Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable
         );
-        let shrink = atomic && style.width == Length::Auto;
+        let resolve = |l: Length| l.px(basis);
+        let shrink =
+            atomic && !matches!(style.width, Length::Content(_)) && resolve(style.width).is_none();
         let by_content = [Some(style.width), style.max_width, Some(style.min_width)]
             .iter()
             .any(|l| matches!(l, Some(Length::Content(_))));
         let intrinsic = (by_content || shrink).then(|| self.intrinsic(b));
-        let resolve = |l| self.resolve(l, cb_width); // margins and padding: % of the width
         let padding = style.padding.map(|p| resolve(p).unwrap_or(0.0));
         let border = style.border_width;
         let edges = border[1] + border[3] + padding[1] + padding[3];
@@ -405,8 +407,13 @@ impl<'a> Cx<'a> {
     /// Lay out atomic inline `b` on a line `available` px wide, its margin box's top-left at
     /// (0, 0). Returns it and its margin box's size.
     /// TODO(spec): absolutely positioned boxes inside get static positions from (0, 0).
-    pub(crate) fn atomic(&mut self, b: &BlockBox, available: f32) -> (Fragment, (f32, f32)) {
-        let used = self.used(b, available);
+    pub(crate) fn atomic(
+        &mut self,
+        b: &BlockBox,
+        available: f32,
+        basis: Option<f32>,
+    ) -> (Fragment, (f32, f32)) {
+        let used = self.used_with_basis(b, available, basis);
         let origin = (used.margin[3], used.margin[0]);
         let fragment = self.place(b, &used, origin, available, None, true);
         let [top, right, bottom, left] = used.margin;
@@ -485,6 +492,7 @@ impl<'a> Cx<'a> {
                         y: content_y,
                         runs: lines.runs,
                         first_text: lines.first_text,
+                        atomic_count: children.len(),
                         boxes: lines.boxes,
                     }));
                     h
@@ -704,6 +712,24 @@ mod tests {
         let runs = &ps[4].text.as_ref().unwrap().runs;
         let heights: Vec<_> = runs.iter().map(|r| r.line_height).collect();
         assert_eq!(heights, [30.0, 10.0, 10.0], "{}", super::dump(&doc, &root));
+    }
+
+    #[test]
+    fn atomic_percentages_use_the_final_width_after_shrink_to_fit() {
+        for (available, expected) in [(800, 50.0), (10, 20.0)] {
+            let (doc, root) = page(&format!(
+                "<p style='width:{available}px;font-size:10px;line-height:10px'>\
+                 <span style='display:inline-block'><span style='display:inline-block;\
+                 width:50%;padding:0 10%;margin:0 10%'>ab cd</span></span></p>"
+            ));
+            let mut ps = Vec::new();
+            paragraphs(&doc, &root, &mut ps);
+            let outer = &ps[0].children[0];
+            let inner = &outer.children[0];
+            assert_eq!(outer.rect.width, expected);
+            assert_eq!(inner.rect.width, expected * 0.7);
+            assert_eq!(inner.rect.x - outer.rect.x, expected * 0.1);
+        }
     }
 
     #[test]

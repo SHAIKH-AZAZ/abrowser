@@ -284,6 +284,12 @@ pub fn host(url: &str) -> Option<String> {
     Url::parse(url).ok()?.host_str().map(str::to_string)
 }
 
+/// Does fetching `url` read the local disk? `file:` URLs, in any spelling the URL parser
+/// accepts, and anything that isn't a URL, which [`Fetcher::fetch`] reads as a path.
+pub fn is_file(url: &str) -> bool {
+    Url::parse(url).map_or(true, |url| url.scheme() == "file")
+}
+
 /// Resolve `href` against `base` (a URL or a bare path), as `<link href>` and `<a href>` need.
 pub fn resolve(base: &str, href: &str) -> Option<String> {
     let base = match Url::parse(base) {
@@ -298,6 +304,28 @@ mod tests {
     use super::{Code, fetch, resolve};
 
     const MANIFEST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+
+    #[test]
+    fn file_urls_in_every_spelling_are_files() {
+        use super::is_file;
+        for url in [
+            "file:///etc/passwd",
+            "FILE:///etc/passwd",
+            " file:///x",
+            "/etc/passwd",
+            "x",
+        ] {
+            assert!(is_file(url), "{url}");
+        }
+        for url in [
+            "https://example.test/",
+            "about:start",
+            "about:proceed",
+            "data:,x",
+        ] {
+            assert!(!is_file(url), "{url}");
+        }
+    }
 
     #[test]
     fn fetches_paths_and_file_urls() {

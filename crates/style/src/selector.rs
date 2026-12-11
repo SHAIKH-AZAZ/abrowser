@@ -1,8 +1,9 @@
 //! Selectors: parse a Selectors Level 3 subset and match it against the arena DOM.
 //! The equivalent of Blink's `CSSSelectorParser` + `SelectorChecker`.
 //!
-//! Anything unsupported (pseudo-elements, namespaces) makes the whole selector list invalid, so its rule is dropped, as the spec requires. Loosening it
-//! instead would turn `a:hover { color: red }` into `a { color: red }`.
+//! Anything unsupported (unknown pseudo-classes and pseudo-elements, namespaces) makes the whole selector list invalid, so its rule is dropped, as the spec requires. Loosening it
+//! instead would turn `a:hover { color: red }` into `a { color: red }`. Known pseudo-elements
+//! parse but match no element: there is no generated content yet.
 
 use cssparser::{ParseError, Parser, Token};
 use dom::{DOCUMENT, Document, NodeId};
@@ -73,6 +74,8 @@ enum Simple {
     Is(Vec<Selector>, bool),
     /// Valid pseudo-classes that never match a static, unvisited page (`:hover`, `:visited`...).
     Never,
+    /// A pseudo-element: no generated content yet, so it matches no element.
+    PseudoElement,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -167,11 +170,19 @@ fn parse_compound(input: &mut Parser) -> Result<Compound> {
             },
             Ok(Token::SquareBracketBlock) => input.parse_nested_block(parse_attr)?,
             Ok(Token::Colon) => match input.next_including_whitespace()?.clone() {
+                Token::Ident(name) if is_pseudo_element(&name, false) => {
+                    return pseudo_element(input, compound);
+                }
                 Token::Ident(name) => pseudo_class(&name).ok_or(ParseError::custom(()))?,
                 Token::Function(name) => {
                     input.parse_nested_block(|i| functional_pseudo_class(&name, i))?
                 }
-                // `::pseudo-element`: no generated content yet, so drop the rule.
+                Token::Colon => match input.next_including_whitespace()?.clone() {
+                    Token::Ident(name) if is_pseudo_element(&name, true) => {
+                        return pseudo_element(input, compound);
+                    }
+                    _ => return Err(ParseError::custom(())),
+                },
                 _ => return Err(ParseError::unexpected_token()),
             },
             _ => {
@@ -186,6 +197,40 @@ fn parse_compound(input: &mut Parser) -> Result<Compound> {
         return Err(ParseError::unexpected_token());
     }
     Ok(compound)
+}
+
+/// Pseudo-elements this engine knows: the legacy four also take one colon (Selectors §4.3).
+fn is_pseudo_element(name: &str, double_colon: bool) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "before" | "after" | "first-line" | "first-letter" => true,
+        "marker" | "placeholder" | "selection" | "backdrop" | "file-selector-button" => {
+            double_colon
+        }
+        _ => false,
+    }
+}
+
+/// A pseudo-element ends the selector. Without generated content it matches nothing, but
+/// the selector list stays valid: `*, ::before, ::after { box-sizing: border-box }` still
+/// applies to `*`.
+fn pseudo_element(input: &mut Parser, mut compound: Compound) -> Result<Compound> {
+    input.expect_exhausted()?;
+    compound.simple.push(Simple::PseudoElement);
+    Ok(compound)
+}
+
+/// The selector list of `:not()`, `:is()` or `:where()`: pseudo-elements are invalid there.
+fn arguments(input: &mut Parser) -> Result<Vec<Selector>> {
+    let list = parse_list(input)?;
+    let pseudo = |s: &Selector| {
+        s.compounds
+            .iter()
+            .any(|c| c.simple.iter().any(|s| matches!(s, Simple::PseudoElement)))
+    };
+    if list.iter().any(pseudo) {
+        return Err(ParseError::custom(()));
+    }
+    Ok(list)
 }
 
 fn parse_attr(input: &mut Parser) -> Result<Simple> {
@@ -244,10 +289,10 @@ fn functional_pseudo_class(name: &str, input: &mut Parser) -> Result<Simple> {
         "nth-last-child" => nth(true, false, input),
         "nth-of-type" => nth(false, true, input),
         "nth-last-of-type" => nth(true, true, input),
-        "not" => Ok(Simple::Not(parse_list(input)?)),
+        "not" => Ok(Simple::Not(arguments(input)?)),
         // TODO(spec): forgiving selector lists (an invalid argument is dropped, not fatal).
-        "is" | "matches" | "-webkit-any" => Ok(Simple::Is(parse_list(input)?, false)),
-        "where" => Ok(Simple::Is(parse_list(input)?, true)),
+        "is" | "matches" | "-webkit-any" => Ok(Simple::Is(arguments(input)?, false)),
+        "where" => Ok(Simple::Is(arguments(input)?, true)),
         _ => Err(ParseError::custom(())),
     }
 }
@@ -317,7 +362,7 @@ impl Compound {
             }
             Simple::Not(list) => !list.iter().any(|s| s.matches(doc, el)),
             Simple::Is(list, _) => list.iter().any(|s| s.matches(doc, el)),
-            Simple::Never => false,
+            Simple::Never | Simple::PseudoElement => false,
         })
     }
 }
@@ -450,7 +495,25 @@ mod tests {
         assert_eq!(select(":is(#a, .x)").1, 1 << 20);
         assert_eq!(select("li:not(.x)").1, (1 << 10) + 1);
         assert_eq!(select("li:where(#a)").1, 1);
-        // Pseudo-elements still invalidate the rule rather than styling the element.
-        assert!(parse_list(&mut cssparser::Parser::new("p::before")).is_err());
+    }
+
+    #[test]
+    fn pseudo_elements_match_nothing_but_keep_the_list() {
+        let parses = |s| parse_list(&mut cssparser::Parser::new(s)).is_ok();
+        // The universal box-sizing reset: the list keeps `*`.
+        assert_eq!(ids("#a, :before, ::after"), "a");
+        assert_eq!(
+            ids("li::before, li:after, p::first-line, p:first-letter"),
+            ""
+        );
+        assert_eq!(ids("input::placeholder, li.x"), "b d");
+        // Unknown ones, the newer ones with one colon, and anything after one still drop it.
+        assert!(!parses("p::-moz-selection, p"));
+        assert!(!parses("p:placeholder"));
+        assert!(!parses("p::before.x"));
+        assert!(!parses("p::before span"));
+        // Not inside `:not()`, where matching nothing would mean matching everything.
+        assert!(!parses("li:not(::before)"));
+        assert!(!parses("li:not(.x, :after)"));
     }
 }

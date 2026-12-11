@@ -9,6 +9,13 @@ use dom::{Document, NodeId};
 
 mod v8;
 
+/// Start the script engine and its threads now rather than with the first page. A sandboxed
+/// renderer does this before installing its system call filter, so the engine's start-up
+/// needn't be allowed by it.
+pub fn init() {
+    v8::init();
+}
+
 type FetchScript = dyn FnMut(&str) -> Option<String>;
 
 pub struct Host {

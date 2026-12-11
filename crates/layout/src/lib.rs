@@ -124,6 +124,9 @@ pub(crate) struct Cx<'a> {
     statics: HashMap<NodeId, (f32, f32)>,
 }
 
+/// No min- or max-height: `lay_out` bounds for a box whose height is not clamped here.
+pub(crate) const UNBOUNDED: (f32, f32) = (0.0, f32::INFINITY);
+
 /// Used box metrics in px. Sides are top, right, bottom, left.
 pub(crate) struct Used {
     pub(crate) margin: [f32; 4],
@@ -339,7 +342,9 @@ impl<'a> Cx<'a> {
             padding: [0.0; 4],
             width,
         };
-        self.lay_out(b, &used, 0.0, 0.0, None, true).rect.height
+        self.lay_out(b, &used, 0.0, 0.0, None, UNBOUNDED, true)
+            .rect
+            .height
     }
 
     /// Does `b` start a new block formatting context, so no margins collapse through it?
@@ -438,7 +443,11 @@ impl<'a> Cx<'a> {
         let height = self
             .specified_height(b, used, cb_height)
             .map(|h| self.clamp_height(b, used, h, cb_height));
-        let mut fragment = self.lay_out(b, used, x, y, height, new_bfc);
+        let bounds = (
+            self.clamp_height(b, used, 0.0, cb_height).max(0.0),
+            self.clamp_height(b, used, f32::INFINITY, cb_height),
+        );
+        let mut fragment = self.lay_out(b, used, x, y, height, bounds, new_bfc);
         if height.is_none() {
             // Auto height: clamping only moves the bottom edge, nothing inside.
             let edges = used.border[0] + used.border[2] + used.padding[0] + used.padding[2];
@@ -450,7 +459,9 @@ impl<'a> Cx<'a> {
     }
 
     /// Lay out `b`'s contents with its border box at (`x`, `y`), sized by `used` and, if
-    /// definite, a content `height`.
+    /// definite, a content `height`. Otherwise `bounds` are its content-box min- and
+    /// max-height, which a flex or grid container lays its items out within.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn lay_out(
         &mut self,
         b: &BlockBox,
@@ -458,6 +469,7 @@ impl<'a> Cx<'a> {
         x: f32,
         y: f32,
         height: Option<f32>,
+        bounds: (f32, f32),
         new_bfc: bool,
     ) -> Fragment {
         let content_x = x + used.border[3] + used.padding[3];
@@ -501,7 +513,16 @@ impl<'a> Cx<'a> {
             },
             Content::Items(items) => {
                 let origin = (content_x, content_y);
-                flex::layout(self, b, items, used.width, height, origin, &mut children)
+                flex::layout(
+                    self,
+                    b,
+                    items,
+                    used.width,
+                    height,
+                    bounds,
+                    origin,
+                    &mut children,
+                )
             }
             Content::Blocks(blocks) => {
                 let collapse_top = collapses_top(used, new_bfc);
@@ -617,6 +638,30 @@ mod tests {
         let mut fonts = super::fonts_from_data(vec![ahem]);
         let root = super::layout(&doc, &styles, &mut fonts, (800.0, 600.0)).unwrap();
         (doc, root)
+    }
+
+    #[test]
+    fn auto_height_containers_fill_their_min_height() {
+        let (doc, root) = page(
+            "<style>body { margin: 0 } * { box-sizing: border-box }
+             #g { display: grid; grid-template-columns: 1fr 1fr; align-items: center;
+                  min-height: 400px; padding: 100px 0 }
+             #f { display: flex; flex-direction: column; min-height: 300px; max-height: 50px }
+             #a { height: 100px } #b { height: 50px } #grow { flex-grow: 1 }</style>\
+             <div id=g><div id=a></div><div id=b></div></div>\
+             <div id=f><div id=grow></div></div>",
+        );
+        let dump = super::dump(&doc, &root);
+        // The 200px row stretches to the content box and centres both items in it.
+        assert!(dump.contains("<div> 0,0 800x400"), "{dump}");
+        assert!(dump.contains("<div> 0,150 400x100"), "{dump}");
+        assert!(dump.contains("<div> 400,175 400x50"), "{dump}");
+        // Min wins over max; the item grows into it.
+        assert!(dump.contains("<div> 0,400 800x300"), "{dump}");
+        assert!(
+            dump.contains("<div> 0,400 800x300\n|       <div> 0,400 800x300"),
+            "{dump}"
+        );
     }
 
     #[test]

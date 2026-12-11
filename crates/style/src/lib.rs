@@ -1009,6 +1009,12 @@ mod tests {
     }
 
     #[test]
+    fn box_sizing_reset_with_pseudo_elements_applies() {
+        let s = style("<style>*, :before, ::after { box-sizing: border-box }</style><p id=t>");
+        assert!(matches!(s.box_sizing, super::BoxSizing::BorderBox));
+    }
+
+    #[test]
     fn var_substitutes_custom_properties() {
         let page = |css: &str| {
             format!("<style>:root {{ --c: rgb(1, 2, 3); --m: 1px 2px }} {css}</style><p id=t>")

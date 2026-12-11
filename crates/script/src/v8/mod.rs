@@ -32,15 +32,20 @@ struct State {
     timers: timers::Timers,
 }
 
+/// Start V8 and its platform threads, once per process.
+pub(super) fn init() {
+    static INITIALIZED: OnceLock<()> = OnceLock::new();
+    INITIALIZED.get_or_init(|| {
+        // Test threads may already exist when the first runtime starts.
+        let platform = v8::new_unprotected_default_platform(0, false).make_shared();
+        v8::V8::initialize_platform(platform);
+        v8::V8::initialize();
+    });
+}
+
 impl Runtime {
     pub(super) fn new(document: Rc<RefCell<Document>>) -> Self {
-        static INITIALIZED: OnceLock<()> = OnceLock::new();
-        INITIALIZED.get_or_init(|| {
-            // Test threads may already exist when the first runtime starts.
-            let platform = v8::new_unprotected_default_platform(0, false).make_shared();
-            v8::V8::initialize_platform(platform);
-            v8::V8::initialize();
-        });
+        init();
 
         let mut isolate = v8::Isolate::new(Default::default());
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);

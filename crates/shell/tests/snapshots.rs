@@ -34,8 +34,7 @@ fn stages(page: &Path) -> Vec<(&'static str, Vec<u8>)> {
     if let Some(root) = root {
         let list = paint::build(&doc, &styles, &root);
         let mut pixmap = Pixmap::new(VIEWPORT.0, VIEWPORT.1).unwrap();
-        let mut cache = cosmic_text::SwashCache::new();
-        paint::raster(&list, &mut pixmap, &mut fonts, &mut cache, (0.0, 0.0));
+        paint::raster(&list, &mut pixmap, &mut fonts, (0.0, 0.0));
         out.push(("layout", layout::dump(&doc, &root).into_bytes()));
         out.push(("paint", paint::dump(&list).into_bytes()));
         out.push(("png", pixmap.encode_png().unwrap()));

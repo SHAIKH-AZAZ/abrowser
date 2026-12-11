@@ -29,6 +29,11 @@ jobs:
           key: wpt-2c83fbf71748ae7fe193e269a6e2eaa3cf5a7384
       - run: tests/wpt/fetch.sh
       - run: cargo test --workspace
+      # The renderer's seccomp allowlist comes from Arch's glibc; a call Ubuntu's needs
+      # kills the renderer silently. The kernel log names it (`syscall=N`).
+      - name: Seccomp kills
+        if: failure()
+        run: sudo dmesg | grep 'type=1326' || echo none
       - name: Populate V8 archive cache
         if: steps.v8-cache.outputs.cache-hit != 'true'
         env:

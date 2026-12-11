@@ -197,7 +197,7 @@ impl Cx<'_> {
             Some(t) => cb.y + t + mt,
             None => sy + mt,
         };
-        let mut fragment = self.lay_out(b, &used, x, y, height, true);
+        let mut fragment = self.lay_out(b, &used, x, y, height, crate::UNBOUNDED, true);
         if height.is_none() {
             let content = fragment.rect.height - v_edges;
             fragment.rect.height = v_edges + self.clamp_height(b, &used, content, Some(cb.height));

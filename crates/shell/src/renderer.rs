@@ -1,102 +1,146 @@
-//! A tab's DOM, script runtime, layout and hit-testing live on its renderer thread.
+//! A tab's renderer: DOM, scripts, style, layout, paint and hit-testing (Chromium's renderer
+//! process, `content/renderer/`). It reaches the browser only through the IPC channels in
+//! [`Bootstrap`]: commands in; frames, navigation requests and fetches out. Fetches go through
+//! the browser, which owns the network and decides what a page may load.
 
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
+use ipc_channel::{IpcError, TryRecvError};
 use layout::FontSystem;
-use net::Fetcher;
-use paint::DisplayList;
+use net::{Code, Fetcher};
+use paint::wire::{Frame, GlyphAtlas};
+use serde::{Deserialize, Serialize};
 
 use crate::page::{Page, ScriptClock};
+use crate::sandbox;
 
+/// Navigating here makes the renderer crash on purpose, like Chrome's `chrome://crash`.
+pub const CRASH: &str = "about:crash";
+
+#[derive(Debug, Serialize, Deserialize)]
 pub enum ToRenderer {
     Navigate { request: u64, url: String },
     Resize((f32, f32)),
     Click { x: f32, y: f32, scroll_y: f32 },
     Hover { x: f32, y: f32 },
-    SetFetcher(Fetcher),
     Shutdown,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
 pub enum FromRenderer {
     Loaded {
         request: u64,
         url: String,
         title: Option<String>,
     },
+    /// The page as drawing ops and glyph images, for the browser to raster.
     Frame {
-        display_list: Option<Arc<DisplayList>>,
+        frame: Option<Frame>,
         height: f32,
         title: Option<String>,
     },
     Navigate(String),
+    /// The user chose "Proceed" on a certificate error page for this URL.
     Proceed(String),
     Hover(Option<String>),
+    /// Fetch `url` (the page itself if `document`) and send the result to `reply`.
+    Fetch {
+        url: String,
+        document: bool,
+        reply: IpcSender<FetchResult>,
+    },
 }
 
-pub struct Renderer {
-    commands: Sender<ToRenderer>,
-    /// Each message is tagged with the active navigation so the UI can discard stale output.
-    pub messages: Receiver<(u64, FromRenderer)>,
-    thread: JoinHandle<()>,
+pub type FetchResult = Result<net::Response, net::Error>;
+
+/// The font families for `serif`, `sans-serif` and `monospace`, as fontconfig names them.
+pub type Families = [Option<String>; 3];
+
+/// The renderer's ends of its channels, sent by the browser when the renderer connects.
+#[derive(Serialize, Deserialize)]
+pub struct Bootstrap {
+    /// Resolved by the browser: the renderer can't run fontconfig's tools.
+    pub families: Families,
+    pub commands: IpcReceiver<ToRenderer>,
+    /// Each message is tagged with the navigation it belongs to.
+    pub messages: IpcSender<(u64, FromRenderer)>,
 }
 
-impl Renderer {
-    pub fn spawn(fetcher: Fetcher, fonts: &FontSystem, wake: impl Fn() + Send + 'static) -> Self {
-        let (commands, incoming) = mpsc::channel();
-        let (outgoing, messages) = mpsc::channel();
-        let locale = fonts.locale().to_owned();
-        let db = fonts.db().clone();
-        // Style, layout and paint recurse over the tree: give them the main thread's room
-        // and more, so a deep page can't overflow the stack and take the UI down with it.
-        let thread = thread::Builder::new()
-            .name("renderer".into())
-            .stack_size(64 << 20)
-            .spawn(move || {
-                // Keep the painter's font IDs and shape with renderer-local caches.
-                let fonts = FontSystem::new_with_locale_and_db(locale, db);
-                render(incoming, fetcher, fonts, |request, message| {
-                    if outgoing.send((request, message)).is_ok() {
-                        wake();
-                    }
-                });
-            })
-            .expect("spawn the renderer thread");
-        Self {
-            commands,
-            messages,
-            thread,
+/// `rustbrowser --renderer <server>`: connect to the browser that started us, sandbox
+/// ourselves, then serve it.
+pub fn process_main(server: &str) -> ! {
+    sandbox::close_inherited_files();
+    sandbox::die_with_parent();
+    let boot = match connect(server) {
+        Ok(boot) => boot,
+        Err(e) => {
+            eprintln!("renderer: cannot reach the browser: {e}");
+            std::process::exit(1);
         }
+    };
+    // Namespaces are defence in depth (some systems refuse them); the filter is required.
+    if let Err(e) = sandbox::unshare() {
+        eprintln!("renderer: running without namespaces: {e}");
     }
+    let mut fonts = crate::system_fonts(&boot.families);
+    sandbox::map_fonts(&mut fonts);
+    script::init();
+    if let Err(e) = sandbox::seccomp() {
+        eprintln!("renderer: refusing to run without the sandbox: {e}");
+        std::process::exit(1);
+    }
+    // Style, layout and paint recurse over the tree: give them more room than the main
+    // thread's 8 MiB, so a deep page can't overflow the stack.
+    let thread = thread::Builder::new()
+        .name("renderer".into())
+        .stack_size(64 << 20)
+        .spawn(move || run(boot, fonts, &|| std::process::abort()))
+        .expect("spawn the renderer thread");
+    std::process::exit(if thread.join().is_ok() { 0 } else { 1 });
+}
 
-    pub fn send(&self, message: ToRenderer) {
-        let _ = self.commands.send(message);
-    }
+fn connect(server: &str) -> Result<Bootstrap, Box<dyn std::error::Error>> {
+    let (sender, boot) = ipc::channel::<Bootstrap>()?;
+    IpcSender::<IpcSender<Bootstrap>>::connect(server.to_owned())?.send(sender)?;
+    Ok(boot.recv()?)
+}
 
-    #[cfg(test)]
-    pub fn shutdown(self) -> thread::Result<()> {
-        self.send(ToRenderer::Shutdown);
-        self.thread.join()
-    }
-
-    /// Ask the renderer to stop without waiting: a page stuck in a script never reads the
-    /// message, and the process is about to exit anyway.
-    // TODO(phase 7): kill the renderer process instead.
-    pub fn detach(self) {
-        self.send(ToRenderer::Shutdown);
-        drop(self.thread);
-    }
+/// Serve the browser until it says stop or hangs up. `crash` is what [`CRASH`] does.
+pub fn run(boot: Bootstrap, fonts: FontSystem, crash: &dyn Fn()) {
+    let messages = Arc::new(Mutex::new(boot.messages));
+    let requests = Arc::clone(&messages);
+    let fetcher = Fetcher::remote(Arc::new(move |url: &str, document: bool| {
+        let failed = |e: &dyn std::fmt::Display| net::Error::new(Code::Failed, e.to_string());
+        let (reply, result) = ipc::channel().map_err(|e| failed(&e))?;
+        let fetch = FromRenderer::Fetch {
+            url: url.to_owned(),
+            document,
+            reply,
+        };
+        let sent = requests.lock().map_err(|e| failed(&e))?.send((0, fetch));
+        sent.map_err(|e| failed(&e))?;
+        result.recv().map_err(|e| failed(&e))?
+    }));
+    render(&boot.commands, fetcher, fonts, crash, |request, message| {
+        if let Ok(messages) = messages.lock() {
+            let _ = messages.send((request, message));
+        }
+    });
 }
 
 fn render(
-    incoming: Receiver<ToRenderer>,
-    mut fetcher: Fetcher,
+    incoming: &IpcReceiver<ToRenderer>,
+    fetcher: Fetcher,
     mut fonts: FontSystem,
+    crash: &dyn Fn(),
     send: impl Fn(u64, FromRenderer),
 ) {
     let mut page: Option<Page> = None;
+    // Glyphs sent to the UI so far: its copy lives as long as this renderer.
+    let mut atlas = GlyphAtlas::default();
     let mut request = 0;
     let mut viewport = (0.0, 0.0);
     loop {
@@ -108,12 +152,19 @@ fn render(
                 Some(Duration::from_secs_f64(ms.max(0.0) / 1000.0))
             });
         let message = match wait {
-            Some(wait) => incoming.recv_timeout(wait),
-            None => incoming.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => incoming
+                .try_recv_timeout(wait)
+                .map(Some)
+                .or_else(|e| match e {
+                    TryRecvError::Empty => Ok(None),
+                    TryRecvError::IpcError(e) => Err(e),
+                }),
+            None => incoming.recv().map(Some),
         };
-        let navigating = matches!(message, Ok(ToRenderer::Navigate { .. }));
+        let navigating = matches!(message, Ok(Some(ToRenderer::Navigate { .. })));
         match message {
-            Ok(ToRenderer::Navigate { request: id, url }) => {
+            Ok(Some(ToRenderer::Navigate { url, .. })) if url == CRASH => crash(),
+            Ok(Some(ToRenderer::Navigate { request: id, url })) => {
                 drop(page.take());
                 request = id;
                 page = Some(Page::load(
@@ -122,12 +173,12 @@ fn render(
                     ScriptClock::Real(Instant::now()),
                 ));
             }
-            Ok(ToRenderer::Resize(size)) => viewport = size,
-            Ok(ToRenderer::Click { x, y, scroll_y }) => {
+            Ok(Some(ToRenderer::Resize(size))) => viewport = size,
+            Ok(Some(ToRenderer::Click { x, y, scroll_y })) => {
                 if let Some(page) = &mut page
                     && let Some(link) = page.click_at(&mut fonts, viewport, (x, y), scroll_y)
                 {
-                    // Only Page::load can mark a certificate error as eligible for Proceed.
+                    // The browser checks this against the certificate error it saw itself.
                     let navigation = match page.proceed_target(&link) {
                         Some(target) => FromRenderer::Proceed(target.to_owned()),
                         None => FromRenderer::Navigate(link),
@@ -135,15 +186,18 @@ fn render(
                     send(request, navigation);
                 }
             }
-            Ok(ToRenderer::Hover { x, y }) => {
+            Ok(Some(ToRenderer::Hover { x, y })) => {
                 let link = page
                     .as_mut()
                     .and_then(|page| page.link_at(&mut fonts, viewport, x, y));
                 send(request, FromRenderer::Hover(link));
             }
-            Ok(ToRenderer::SetFetcher(updated)) => fetcher = updated,
-            Ok(ToRenderer::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(Some(ToRenderer::Shutdown)) | Err(IpcError::Disconnected) => break,
+            Err(e) => {
+                eprintln!("renderer: bad message from the browser: {e}");
+                break;
+            }
+            Ok(None) => {}
         }
 
         let Some(page) = &mut page else { continue };
@@ -174,152 +228,13 @@ fn render(
             send(
                 request,
                 FromRenderer::Frame {
-                    display_list: page.display_list().cloned(),
+                    frame: page
+                        .display_list()
+                        .map(|list| atlas.encode(list, &mut fonts)),
                     height: page.height(),
                     title: page.title(),
                 },
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const TIMEOUT: Duration = Duration::from_secs(5);
-
-    fn start(fixture: &str) -> (Renderer, Receiver<()>, String) {
-        let font = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
-        let fonts = layout::fonts_from_data(vec![font]);
-        let (wake, wakes) = mpsc::channel();
-        let renderer = Renderer::spawn(Fetcher::default(), &fonts, move || {
-            let _ = wake.send(());
-        });
-        let url = format!("file://{}/{fixture}", env!("CARGO_MANIFEST_DIR"));
-        renderer.send(ToRenderer::Resize((800.0, 600.0)));
-        renderer.send(ToRenderer::Navigate {
-            request: 1,
-            url: url.clone(),
-        });
-        (renderer, wakes, url)
-    }
-
-    fn receive(renderer: &Renderer, wakes: &Receiver<()>) -> FromRenderer {
-        wakes.recv_timeout(TIMEOUT).expect("renderer did not wake");
-        let (request, message) = renderer.messages.recv_timeout(TIMEOUT).unwrap();
-        assert_eq!(request, 1);
-        message
-    }
-
-    #[test]
-    fn timer_updates_the_frame_after_load() {
-        let started = Instant::now();
-        let (renderer, wakes, expected_url) = start("tests/fixtures/renderer-timer.html");
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Loaded { request: 1, url, title: Some(title) }
-                if url == expected_url && title == "Timer"
-        ));
-        let frame = || {
-            let FromRenderer::Frame {
-                display_list: Some(list),
-                title,
-                ..
-            } = receive(&renderer, &wakes)
-            else {
-                panic!("expected a display list");
-            };
-            (paint::dump(&list), title)
-        };
-        let (first, title) = frame();
-        assert!(first.contains("\"Waiting\""), "{first}");
-        assert_eq!(title.as_deref(), Some("Timer"));
-        let (second, title) = frame();
-        assert!(second.contains("\"Finished\""), "{second}");
-        assert_eq!(title.as_deref(), Some("Timer finished"));
-        assert!(started.elapsed() >= Duration::from_millis(50));
-        renderer.shutdown().unwrap();
-    }
-
-    #[test]
-    fn renderer_clicks_dispatch_listeners_and_cancel_navigation() {
-        let (renderer, wakes, _) = start("../../tests/pages/todo.html");
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Loaded { .. }
-        ));
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Frame { .. }
-        ));
-        renderer.send(ToRenderer::Click {
-            x: 5.0,
-            y: 5.0,
-            scroll_y: 0.0,
-        });
-        let FromRenderer::Frame {
-            display_list: Some(list),
-            ..
-        } = receive(&renderer, &wakes)
-        else {
-            panic!("click should produce a new frame")
-        };
-        assert!(paint::dump(&list).contains("Item 3"));
-        renderer.send(ToRenderer::Click {
-            x: 5.0,
-            y: 45.0,
-            scroll_y: 0.0,
-        });
-        renderer.send(ToRenderer::Hover { x: 5.0, y: 45.0 });
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Hover(Some(_))
-        ));
-        renderer.shutdown().unwrap();
-    }
-
-    #[test]
-    fn clicks_request_absolute_navigation_without_granting_certificate_exceptions() {
-        let (renderer, wakes, url) = start("tests/fixtures/renderer-links.html");
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Loaded { .. }
-        ));
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Frame { .. }
-        ));
-
-        renderer.send(ToRenderer::Resize((400.0, 600.0)));
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Frame { .. }
-        ));
-        let expected_url = net::resolve(&url, "renderer-timer.html").unwrap();
-        renderer.send(ToRenderer::Hover { x: 205.0, y: 5.0 });
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Hover(Some(url)) if url == expected_url
-        ));
-        renderer.send(ToRenderer::Click {
-            x: 205.0,
-            y: 5.0,
-            scroll_y: 0.0,
-        });
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Navigate(url) if url == expected_url
-        ));
-        renderer.send(ToRenderer::Click {
-            x: 5.0,
-            y: 15.0,
-            scroll_y: 0.0,
-        });
-        assert!(matches!(
-            receive(&renderer, &wakes),
-            FromRenderer::Navigate(url) if url == "about:proceed"
-        ));
-        renderer.shutdown().unwrap();
     }
 }

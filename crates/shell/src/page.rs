@@ -337,7 +337,7 @@ impl PageData {
 /// Only `file:` pages may load or open `file:` URLs, as in Chrome; typed URLs are not
 /// subject to this.
 pub fn may_load(page: &str, url: &str) -> bool {
-    !url.starts_with("file:") || net::resolve(page, "").is_some_and(|p| p.starts_with("file:"))
+    !net::is_file(url) || net::is_file(page)
 }
 
 fn drain_tasks(runtime: &mut Runtime, mut stop: impl FnMut(&mut Runtime) -> bool) {
@@ -372,7 +372,11 @@ fn drain_tasks(runtime: &mut Runtime, mut stop: impl FnMut(&mut Runtime) -> bool
 /// What the user typed into the URL bar, as a URL.
 pub fn fixup_url(input: &str) -> String {
     let input = input.trim();
-    if input.contains("://") || input.starts_with('/') || input.starts_with('.') {
+    if input.contains("://")
+        || input.starts_with('/')
+        || input.starts_with('.')
+        || input.starts_with("about:")
+    {
         input.to_string()
     } else {
         format!("https://{input}")
@@ -671,7 +675,6 @@ mod tests {
             page.display_list().unwrap(),
             &mut pixmap,
             &mut fonts,
-            &mut cosmic_text::SwashCache::new(),
             (0.0, 0.0),
         );
         let snapshot = concat!(
@@ -787,6 +790,10 @@ mod tests {
         assert_eq!(results, [(false, false), (true, true)]);
         assert!(may_load("about:start", "https://example.test/"));
         assert!(!may_load("https://example.test/", "file:///etc/passwd"));
+        assert!(!may_load("https://example.test/", "/etc/passwd"));
+        assert!(!may_load("https://example.test/", "FILE:///etc/passwd"));
+        assert!(!may_load("about:start", "/etc/passwd"));
+        assert!(may_load("/tmp/a.html", "file:///tmp/b.css"));
     }
 
     #[test]
@@ -1003,6 +1010,7 @@ mod tests {
 
     #[test]
     fn fixup_url_adds_a_scheme() {
+        assert_eq!(fixup_url("about:crash"), "about:crash");
         assert_eq!(fixup_url(" example.com "), "https://example.com");
         assert_eq!(fixup_url("http://a.b/c"), "http://a.b/c");
         assert_eq!(fixup_url("file:///tmp/x.html"), "file:///tmp/x.html");

@@ -1,15 +1,17 @@
 //! chrome/browser: the window, URL bar and input handling, plus headless dump modes.
 
+mod host;
 mod renderer;
+mod sandbox;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, SwashCache, Wrap};
+use host::{Event, Renderer};
 use layout::{FontSystem, Rect};
 use page::{Page, ScriptClock};
-use renderer::{FromRenderer, Renderer, ToRenderer};
+use renderer::{FromRenderer, ToRenderer};
 use shell::{page, wpt};
 use style::Rgba;
 use tiny_skia::Pixmap;
@@ -32,14 +34,20 @@ struct Shell {
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     fonts: FontSystem,
     cache: SwashCache,
+    /// The browser's network: renderers fetch through it.
     fetcher: net::Fetcher,
     renderer: Renderer,
+    families: renderer::Families,
+    /// Wakes the window when the renderer has news.
+    events: EventLoopProxy<PageLoaded>,
+    /// Why the renderer died, shown instead of the page until the next navigation.
+    sad: Option<String>,
     request: u64,
     loading: Option<String>,
     initial_url: Option<String>,
     url: String,
     title: Option<String>,
-    display_list: Option<Arc<paint::DisplayList>>,
+    frame: Option<paint::wire::Frame>,
     page_height: f32,
     history: Vec<String>,
     scroll: f32,
@@ -50,32 +58,33 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(events: EventLoopProxy<PageLoaded>, url: &str) -> Self {
+    fn new(events: EventLoopProxy<PageLoaded>, url: &str) -> std::io::Result<Self> {
         let fetcher = net::Fetcher::default();
-        let fonts = system_fonts();
-        let renderer = Renderer::spawn(fetcher.clone(), &fonts, move || {
-            let _ = events.send_event(PageLoaded);
-        });
-        Shell {
+        let families = generic_families();
+        let renderer = spawn_renderer(&fetcher, &families, &events)?;
+        Ok(Shell {
             window: None,
             surface: None,
-            fonts,
+            fonts: system_fonts(&families),
+            families,
             cache: SwashCache::new(),
             fetcher,
             renderer,
+            events,
+            sad: None,
             request: 0,
             loading: None,
             initial_url: Some(url.to_owned()),
             url: "about:start".to_owned(),
             title: None,
-            display_list: None,
+            frame: None,
             page_height: 0.0,
             history: Vec::new(),
             scroll: 0.0,
             editing: None,
             cursor: None,
             modifiers: ModifiersState::empty(),
-        }
+        })
     }
 
     fn navigate(&mut self, url: String) {
@@ -104,6 +113,22 @@ impl Shell {
         self.update_cursor(None);
         self.update_title();
         self.request_redraw();
+        // After a crash (Chromium's sad tab), or between local files and the web.
+        if self.renderer.is_gone() || !self.renderer.serves(&url) {
+            match spawn_renderer(&self.fetcher, &self.families, &self.events) {
+                Ok(renderer) => {
+                    self.renderer = renderer;
+                    self.frame = None;
+                    self.renderer.send(ToRenderer::Resize(self.viewport()));
+                }
+                Err(e) => {
+                    self.loading = None;
+                    self.sad = Some(format!("Could not start a renderer: {e}."));
+                    return;
+                }
+            }
+        }
+        self.sad = None;
         self.renderer.send(ToRenderer::Navigate {
             request: self.request,
             url,
@@ -111,7 +136,24 @@ impl Shell {
     }
 
     fn receive(&mut self) {
-        while let Ok((request, message)) = self.renderer.messages.try_recv() {
+        while let Ok(event) = self.renderer.events.try_recv() {
+            let (request, message) = match event {
+                Event::Message(request, message) => (request, message),
+                Event::Gone(why) => {
+                    eprintln!("{why}");
+                    self.sad = Some(why);
+                    // Show (and reload) the page that crashed, as Chrome does.
+                    if let Some(url) = self.loading.take() {
+                        self.url = url;
+                    }
+                    self.frame = None;
+                    self.page_height = 0.0;
+                    self.scroll = 0.0;
+                    self.update_title();
+                    self.request_redraw();
+                    continue;
+                }
+            };
             if request != self.request {
                 continue;
             }
@@ -125,18 +167,19 @@ impl Shell {
                     self.loading = None;
                     self.url = url;
                     self.title = title;
-                    self.display_list = None;
+                    self.frame = None;
                     self.page_height = 0.0;
                     self.scroll = 0.0;
                     self.update_title();
                     self.request_redraw();
                 }
                 FromRenderer::Frame {
-                    display_list,
+                    frame,
                     height,
                     title,
                 } => {
-                    self.display_list = display_list;
+                    // Checked by the host, which keeps its glyph images.
+                    self.frame = frame;
                     self.page_height = height;
                     self.title = title;
                     self.clamp_scroll();
@@ -144,21 +187,17 @@ impl Shell {
                     self.request_redraw();
                     self.send_hover();
                 }
-                FromRenderer::Navigate(url) => {
-                    if page::may_load(&self.url, &url) {
-                        self.navigate(url);
-                    } else {
-                        eprintln!("blocked: {} may not open {url}", self.url);
-                    }
-                }
+                // The host has checked that this page may open it.
+                FromRenderer::Navigate(url) => self.navigate(url),
                 FromRenderer::Proceed(failed) => {
                     // Retry the original URL so redirects run again with the new host policy.
                     self.fetcher.allow_invalid_certificate(&failed);
-                    self.renderer
-                        .send(ToRenderer::SetFetcher(self.fetcher.clone()));
+                    self.renderer.allow_invalid_certificate(&failed);
                     self.reload();
                 }
                 FromRenderer::Hover(link) => self.update_cursor(link.as_deref()),
+                // The host serves fetches itself.
+                FromRenderer::Fetch { .. } => {}
             }
         }
     }
@@ -203,7 +242,7 @@ impl Shell {
     }
 
     fn page_point(&self) -> Option<(f32, f32)> {
-        if self.loading.is_some() || self.display_list.is_none() {
+        if self.loading.is_some() || self.frame.is_none() {
             return None;
         }
         let (x, y) = self.cursor?;
@@ -242,11 +281,14 @@ impl Shell {
             return; // minimised
         };
         let mut pixmap = Pixmap::new(size.width, size.height).expect("non-zero size");
-        if let Some(list) = &self.display_list {
+        if let Some(frame) = &self.frame {
             let origin = (0.0, BAR as f32 - self.scroll);
-            paint::raster(list, &mut pixmap, &mut self.fonts, &mut self.cache, origin);
+            paint::raster_frame(frame, &self.renderer.glyphs(), &mut pixmap, origin);
         } else {
             pixmap.fill(tiny_skia::Color::WHITE);
+        }
+        if let Some(why) = self.sad.clone() {
+            self.draw_message(&mut pixmap, &format!("Aw, snap!\n\n{why}"));
         }
         self.draw_bar(&mut pixmap);
 
@@ -259,6 +301,20 @@ impl Shell {
             *out = u32::from(px.red()) << 16 | u32::from(px.green()) << 8 | u32::from(px.blue());
         }
         buffer.present().expect("present buffer");
+    }
+
+    /// Text in the page area, where the page would be.
+    fn draw_message(&mut self, pixmap: &mut Pixmap, text: &str) {
+        let width = pixmap.width() as f32 - 48.0;
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(16.0, 24.0));
+        buffer.set_size(Some(width), None);
+        let attrs = Attrs::new()
+            .family(Family::SansSerif)
+            .color(Color::rgb(32, 33, 36));
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.fonts, false);
+        let y = BAR as f32 + 40.0;
+        paint::draw_text(pixmap, &mut self.fonts, &mut self.cache, &buffer, 24.0, y);
     }
 
     fn draw_bar(&mut self, pixmap: &mut Pixmap) {
@@ -431,6 +487,9 @@ const USAGE: &str = "usage:
   rustbrowser --dump-dom|--dump-style|--dump-layout|--dump-paint|--dump-console <url>
   rustbrowser --dump-net <url>                 DNS, TCP, TLS, certificate, HTTP steps
   rustbrowser --screenshot <url> <out.png>     render 800x600 headless
+  rustbrowser --screenshot-tab <out.png> <url> [<url> ...]
+                                               load each URL in turn in a renderer process,
+                                               as a tab would; screenshot the last
   rustbrowser --click <url> <x> <y> [<x> <y> ...]  click and dump the final layout
   rustbrowser --link-at <url> <x> <y>          the link a click at page point (x, y) follows
   rustbrowser --wpt <checkout> [<path prefix> ...] [--update]
@@ -448,12 +507,15 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         args.drain(..2);
     }
     match args.as_slice() {
+        ["--renderer", server] => renderer::process_main(server),
+        ["--sandbox-probe", what] => sandbox::probe(what),
         [] => run("about:start"),
         ["--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
         }
         [url] if !url.starts_with("--") => run(&page::fixup_url(url)),
+        ["--screenshot-tab", out, urls @ ..] if !urls.is_empty() => tab_screenshot(out, urls, size),
         ["--wpt", checkout, rest @ ..] if !checkout.starts_with("--") => {
             wpt::stage(std::path::Path::new(checkout), rest)
         }
@@ -464,12 +526,58 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 fn run(url: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let events = EventLoop::<PageLoaded>::with_user_event().build()?;
-    let mut shell = Shell::new(events.create_proxy(), url);
-    let result = events.run_app(&mut shell);
-    drop(shell.surface);
-    drop(shell.window);
-    shell.renderer.detach();
-    Ok(result?)
+    let mut shell = Shell::new(events.create_proxy(), url)?;
+    // Dropping the shell stops its renderer.
+    Ok(events.run_app(&mut shell)?)
+}
+
+/// A tab without a window: each URL in a renderer process, which is replaced if it dies.
+fn tab_screenshot(
+    out: &str,
+    urls: &[&str],
+    (width, height): (u32, u32),
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let fetcher = net::Fetcher::default();
+    let families = generic_families();
+    let mut renderer = Renderer::spawn(fetcher.clone(), &families, || {})?;
+    let mut frame = None;
+    for (request, url) in (1..).zip(urls) {
+        let url = page::fixup_url(url);
+        if renderer.is_gone() || !renderer.serves(&url) {
+            renderer = Renderer::spawn(fetcher.clone(), &families, || {})?;
+        }
+        renderer.send(ToRenderer::Resize((width as f32, height as f32)));
+        renderer.send(ToRenderer::Navigate {
+            request,
+            url: url.clone(),
+        });
+        frame = None;
+        // The first frame after the load: what `--screenshot` draws.
+        loop {
+            match renderer
+                .events
+                .recv_timeout(std::time::Duration::from_secs(30))?
+            {
+                Event::Gone(why) => {
+                    println!("{url}: {why}");
+                    break;
+                }
+                Event::Message(r, FromRenderer::Frame { frame: f, .. }) if r == request => {
+                    frame = f;
+                    println!("{url}: loaded");
+                    break;
+                }
+                Event::Message(..) => {}
+            }
+        }
+    }
+    let mut pixmap = Pixmap::new(width, height).expect("size");
+    pixmap.fill(tiny_skia::Color::WHITE);
+    if let Some(frame) = &frame {
+        paint::raster_frame(frame, &renderer.glyphs(), &mut pixmap, (0.0, 0.0));
+    }
+    pixmap.save_png(out)?;
+    Ok(())
 }
 
 /// The dump and screenshot modes: one page, no window.
@@ -508,7 +616,7 @@ fn headless(
         (_, "about:start") | ("--screenshot", _) => Page::load(&fetcher, url, ScriptClock::Virtual),
         _ => Page::fetch(&fetcher, url, ScriptClock::Virtual)?,
     };
-    let mut fonts = system_fonts();
+    let mut fonts = system_fonts(&generic_families());
     let viewport = (size.0 as f32, size.1 as f32);
     for point in clicks {
         let link = page.click_at(&mut fonts, viewport, point, 0.0);
@@ -564,8 +672,7 @@ fn headless(
             let mut pixmap = Pixmap::new(size.0, size.1).expect("size");
             pixmap.fill(tiny_skia::Color::WHITE);
             if let Some(list) = page.display_list() {
-                let mut cache = SwashCache::new();
-                paint::raster(list, &mut pixmap, &mut fonts, &mut cache, (0.0, 0.0));
+                paint::raster(list, &mut pixmap, &mut fonts, (0.0, 0.0));
             }
             pixmap.save_png(out)?;
             println!("saved {out}");
@@ -585,24 +692,39 @@ fn print_console_stderr(page: &mut Page) {
 
 /// System fonts, with the CSS generic families mapped as fontconfig maps them.
 /// (cosmic-text's defaults name fonts that may not be installed.)
-fn system_fonts() -> FontSystem {
-    let mut fonts = FontSystem::new();
-    layout::add_placeholder_font(&mut fonts);
-    let fc_match = |generic: &str| {
+fn spawn_renderer(
+    fetcher: &net::Fetcher,
+    families: &renderer::Families,
+    events: &EventLoopProxy<PageLoaded>,
+) -> std::io::Result<Renderer> {
+    let events = events.clone();
+    Renderer::spawn(fetcher.clone(), families, move || {
+        let _ = events.send_event(PageLoaded);
+    })
+}
+
+/// The system's choices for the generic font families, from fontconfig.
+fn generic_families() -> renderer::Families {
+    ["serif", "sans-serif", "monospace"].map(|generic| {
         let out = std::process::Command::new("fc-match")
             .args(["-f", "%{family[0]}", generic])
             .output()
             .ok()?;
         String::from_utf8(out.stdout).ok().filter(|f| !f.is_empty())
-    };
+    })
+}
+
+fn system_fonts([serif, sans_serif, monospace]: &renderer::Families) -> FontSystem {
+    let mut fonts = FontSystem::new();
+    layout::add_placeholder_font(&mut fonts);
     let db = fonts.db_mut();
-    if let Some(family) = fc_match("serif") {
+    if let Some(family) = serif {
         db.set_serif_family(family);
     }
-    if let Some(family) = fc_match("sans-serif") {
+    if let Some(family) = sans_serif {
         db.set_sans_serif_family(family);
     }
-    if let Some(family) = fc_match("monospace") {
+    if let Some(family) = monospace {
         db.set_monospace_family(family);
     }
     fonts

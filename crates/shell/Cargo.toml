@@ -20,3 +20,7 @@ paint = { path = "../paint" }
 script = { path = "../script" }
 cosmic-text = "0.19"
 tiny-skia = "0.12"
+ipc-channel = "0.23"
+seccompiler = "0.5"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }

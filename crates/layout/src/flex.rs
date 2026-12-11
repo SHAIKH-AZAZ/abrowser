@@ -13,13 +13,16 @@ use crate::box_tree::{BlockBox, Content};
 use crate::{Cx, Fragment, Rect, Used};
 
 /// Lay out a container's `items` in its content box: `width` wide, `height` tall if definite,
-/// with its top-left at `origin`. Returns the content height.
+/// else between the `bounds` (min- and max-height), with its top-left at `origin`. Returns
+/// the content height.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn layout(
     cx: &mut Cx,
     container: &BlockBox,
     items: &[BlockBox],
     width: f32,
     height: Option<f32>,
+    (min, max): (f32, f32),
     origin: (f32, f32),
     out: &mut Vec<Fragment>,
 ) -> f32 {
@@ -57,8 +60,20 @@ pub(crate) fn layout(
         width: tf::Dimension::length(width),
         height: height.map_or(tf::Dimension::auto(), tf::Dimension::length),
     };
-    root.min_size = tf::Size::auto();
-    root.max_size = tf::Size::auto();
+    // An auto height between min- and max-height: free space for stretched grid tracks and
+    // growing column flex items (Grid §11.8, Flexbox §9.2).
+    root.min_size = tf::Size {
+        width: tf::LengthPercentageAuto::auto(),
+        height: tf::LengthPercentageAuto::length(min),
+    };
+    root.max_size = tf::Size {
+        width: tf::LengthPercentageAuto::auto(),
+        height: if max.is_finite() {
+            tf::LengthPercentageAuto::length(max)
+        } else {
+            tf::LengthPercentageAuto::auto()
+        },
+    };
     let root = tree.new_with_children(root, &children).expect("valid tree");
     let available = tf::Size {
         width: tf::AvailableSpace::Definite(width),
@@ -198,7 +213,7 @@ fn place(
             let height = (rect.height - edges(0, 2)).max(0.0);
             // A flex or grid item establishes a new formatting context: no margin collapsing
             // through it, which taffy wouldn't know about.
-            cx.lay_out(item, &used, x, y, Some(height), true)
+            cx.lay_out(item, &used, x, y, Some(height), crate::UNBOUNDED, true)
         }
     };
     cx.finish(item, &mut fragment, cb.0, cb.1);

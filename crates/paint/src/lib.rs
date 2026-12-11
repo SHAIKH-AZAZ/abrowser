@@ -7,6 +7,8 @@
 //! paints as a unit in that last step, but its own positioned descendants join the enclosing
 //! stacking context's list (Blink: `PaintLayer`'s z-order lists).
 
+pub mod wire;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -517,15 +519,28 @@ fn paint_of(Rgba { r, g, b, a }: Rgba) -> Paint<'static> {
     paint
 }
 
-/// Draw `list` into `pixmap`, with page point (0, 0) at pixmap point `origin`.
-pub fn raster(
-    list: &DisplayList,
+/// Draw `list` into `pixmap`, with page point (0, 0) at pixmap point `origin`. In-process
+/// callers go through the same frame and glyph images a renderer process would send.
+pub fn raster(list: &DisplayList, pixmap: &mut Pixmap, fonts: &mut FontSystem, origin: (f32, f32)) {
+    let mut atlas = wire::GlyphAtlas::default();
+    let mut frame = atlas.encode(list, fonts);
+    let mut glyphs = wire::GlyphStore::default();
+    glyphs
+        .add(std::mem::take(&mut frame.glyphs))
+        .expect("our own glyphs are well formed");
+    raster_frame(&frame, &glyphs, pixmap, origin);
+}
+
+/// Draw a renderer's `frame` into `pixmap`, with page point (0, 0) at pixmap point `origin`,
+/// rounded to whole pixels so glyph images land where the renderer placed them.
+pub fn raster_frame(
+    frame: &wire::Frame,
+    glyphs: &wire::GlyphStore,
     pixmap: &mut Pixmap,
-    fonts: &mut FontSystem,
-    cache: &mut SwashCache,
     origin: (f32, f32),
 ) {
-    let Rgba { r, g, b, a } = list.canvas;
+    let origin = (origin.0.round(), origin.1.round());
+    let [r, g, b, a] = frame.canvas;
     pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
     let (width, height) = (pixmap.width(), pixmap.height());
     // Layers being drawn (with their opacity), and the clip in force after each `Clip`.
@@ -533,11 +548,23 @@ pub fn raster(
     let mut clips: Vec<Option<Mask>> = Vec::new();
     // Inside this many `opacity: 0` layers: nothing to draw.
     let mut invisible = 0;
-    for item in &list.items {
+    let rect = |[x, y, w, h]: wire::Bounds| {
+        moved(
+            Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            },
+            origin,
+        )
+    };
+    let color = |[r, g, b, a]: [u8; 4]| Rgba { r, g, b, a };
+    for op in &frame.ops {
         if invisible > 0 {
-            match item {
-                Item::Layer { .. } => invisible += 1,
-                Item::EndLayer => invisible -= 1,
+            match op {
+                wire::Op::Layer { .. } => invisible += 1,
+                wire::Op::EndLayer => invisible -= 1,
                 _ => {}
             }
             continue;
@@ -545,52 +572,63 @@ pub fn raster(
         let mask = clips.last().and_then(Option::as_ref);
         let target = layers.last_mut().map_or(&mut *pixmap, |(p, _)| p);
         let identity = Transform::identity();
-        match item {
-            Item::Rect { rect, color, .. } => {
-                if let Some(r) = rect_of(moved(*rect, origin)) {
-                    let mut paint = paint_of(*color);
+        match op {
+            wire::Op::Rect { rect: r, color: c } => {
+                if let Some(r) = rect_of(rect(*r)) {
+                    let mut paint = paint_of(color(*c));
                     paint.anti_alias = false;
                     target.fill_rect(r, &paint, identity, mask);
                 }
             }
-            Item::RoundRect {
-                rect, radii, color, ..
+            wire::Op::RoundRect {
+                rect: r,
+                radii,
+                color: c,
             } => {
-                if let Some(path) = path(moved(*rect, origin), *radii) {
-                    let paint = paint_of(*color);
+                if let Some(path) = path(rect(*r), *radii) {
+                    let paint = paint_of(color(*c));
                     target.fill_path(&path, &paint, FillRule::Winding, identity, mask);
                 }
             }
-            Item::Ring {
-                rect,
+            wire::Op::Ring {
+                rect: r,
                 radii,
                 widths,
-                color,
-                ..
+                color: c,
             } => {
-                if let Some(path) = ring_path(moved(*rect, origin), *radii, *widths) {
-                    let paint = paint_of(*color);
+                if let Some(path) = ring_path(rect(*r), *radii, *widths) {
+                    let paint = paint_of(color(*c));
                     target.fill_path(&path, &paint, FillRule::EvenOdd, identity, mask);
                 }
             }
-            Item::Text {
-                paragraph: p,
-                hidden,
-                ..
+            wire::Op::Line {
+                top,
+                bottom,
+                glyphs: line,
+                decorations,
             } => {
-                let at = (p.x + origin.0, p.y + origin.1);
-                draw(
-                    target,
-                    fonts,
-                    cache,
-                    p.runs.iter().map(layout::TextRun::as_layout_run),
-                    at,
-                    mask,
-                    hidden,
-                );
+                if top + origin.1 > height as f32 || bottom + origin.1 < 0.0 {
+                    continue;
+                }
+                let (dx, dy) = (origin.0 as i32, origin.1 as i32);
+                for glyph in line {
+                    if let Some(image) = glyphs.get(glyph.id) {
+                        draw_glyph(target, mask, image, glyph, (dx, dy));
+                    }
+                }
+                // Decorations come after glyphs, so a line-through is drawn over them.
+                for d in decorations {
+                    let [r, g, b, a] = d.color;
+                    let c = Color::rgba(r, g, b, a);
+                    for py in 0..d.height as i32 {
+                        for px in 0..d.width as i32 {
+                            blend(target, mask, d.x + dx + px, d.y + dy + py, c);
+                        }
+                    }
+                }
             }
-            Item::Clip { rect, radii } => {
-                let next = path(moved(*rect, origin), *radii).and_then(|path| {
+            wire::Op::Clip { rect: r, radii } => {
+                let next = path(rect(*r), *radii).and_then(|path| {
                     let mut next = match mask {
                         Some(m) => m.clone(),
                         None => {
@@ -605,16 +643,16 @@ pub fn raster(
                 // An empty clip rectangle hides everything: an all-zero mask.
                 clips.push(next.or_else(|| Mask::new(width, height)));
             }
-            Item::EndClip => {
+            wire::Op::EndClip => {
                 clips.pop();
             }
-            Item::Layer { opacity } if *opacity <= 0.0 => invisible = 1,
-            Item::Layer { opacity } => {
+            wire::Op::Layer { opacity } if *opacity <= 0.0 => invisible = 1,
+            wire::Op::Layer { opacity } => {
                 if let Some(layer) = Pixmap::new(width, height) {
                     layers.push((layer, *opacity));
                 }
             }
-            Item::EndLayer => {
+            wire::Op::EndLayer => {
                 if let Some((layer, opacity)) = layers.pop() {
                     let target = layers.last_mut().map_or(&mut *pixmap, |(p, _)| p);
                     let paint = PixmapPaint {
@@ -625,6 +663,30 @@ pub fn raster(
                 }
             }
         }
+    }
+}
+
+/// Blend a glyph image, as cosmic-text's `SwashCache::with_pixels` would: a mask takes the
+/// glyph colour's RGB with the mask as alpha.
+fn draw_glyph(
+    pixmap: &mut Pixmap,
+    mask: Option<&Mask>,
+    image: &wire::GlyphImage,
+    glyph: &wire::Glyph,
+    (dx, dy): (i32, i32),
+) {
+    let (x, y) = (glyph.x + dx + image.left, glyph.y + dy - image.top);
+    let [r, g, b, _] = glyph.color;
+    let channels = if image.color { 4 } else { 1 };
+    let width = image.width as usize;
+    for (i, px) in image.data.chunks_exact(channels).enumerate() {
+        let (ox, oy) = ((i % width) as i32, (i / width) as i32);
+        let c = match *px {
+            [r, g, b, a] => Color::rgba(r, g, b, a),
+            [a] => Color::rgba(r, g, b, a),
+            _ => continue,
+        };
+        blend(pixmap, mask, x + ox, y + oy, c);
     }
 }
 
@@ -650,15 +712,7 @@ pub fn draw_text(
     x: f32,
     y: f32,
 ) {
-    draw(
-        pixmap,
-        fonts,
-        cache,
-        buffer.layout_runs(),
-        (x, y),
-        None,
-        &[],
-    );
+    draw(pixmap, fonts, cache, buffer.layout_runs(), (x, y));
 }
 
 fn draw<'a>(
@@ -667,15 +721,12 @@ fn draw<'a>(
     cache: &mut SwashCache,
     runs: impl Iterator<Item = LayoutRun<'a>>,
     (x, y): (f32, f32),
-    mask: Option<&Mask>,
-    hidden: &[NodeId],
 ) {
     let height = pixmap.height() as f32;
     let mut renderer = TextRenderer {
         pixmap,
         fonts,
         cache,
-        mask,
         offset: (x.round() as i32, y.round() as i32),
     };
     for run in runs {
@@ -683,15 +734,11 @@ fn draw<'a>(
         if top > height || top + run.line_height < 0.0 {
             continue;
         }
-        for glyph in run.glyphs.iter().filter(|g| !hidden.contains(&g.metadata)) {
+        for glyph in run.glyphs {
             let color = glyph.color_opt.unwrap_or(Color::rgb(0, 0, 0));
-            if color.a() == 0 {
-                continue;
-            }
             renderer.glyph(glyph.physical((x, y + run.line_y), 1.0), color);
         }
         // Decorations come after glyphs, so a line-through is drawn over them.
-        // TODO(spec): decorations of hidden text are drawn.
         render_decoration(&mut renderer, &run, Color::rgb(0, 0, 0));
     }
 }
@@ -700,7 +747,6 @@ struct TextRenderer<'a> {
     pixmap: &'a mut Pixmap,
     fonts: &'a mut FontSystem,
     cache: &'a mut SwashCache,
-    mask: Option<&'a Mask>,
     /// Added to decoration rectangles, which cosmic-text gives relative to the buffer.
     offset: (i32, i32),
 }
@@ -710,16 +756,16 @@ impl Renderer for TextRenderer<'_> {
         let (ox, oy) = self.offset;
         for py in y + oy..y + oy + h as i32 {
             for px in x + ox..x + ox + w as i32 {
-                blend(self.pixmap, self.mask, px, py, color);
+                blend(self.pixmap, None, px, py, color);
             }
         }
     }
 
     fn glyph(&mut self, glyph: PhysicalGlyph, color: Color) {
-        let (pixmap, mask) = (&mut *self.pixmap, self.mask);
+        let pixmap = &mut *self.pixmap;
         self.cache
             .with_pixels(self.fonts, glyph.cache_key, color, |x, y, c| {
-                blend(pixmap, mask, glyph.x + x, glyph.y + y, c);
+                blend(pixmap, None, glyph.x + x, glyph.y + y, c);
             });
     }
 }

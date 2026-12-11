@@ -1,0 +1,114 @@
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|     <meta>
+|       charset="utf-8"
+|     "
+"
+|     <title>
+|       "Todo"
+|     "
+"
+|     <style>
+|       "
+  body { margin: 0; font: 10px/20px Ahem, monospace }
+  ul { margin: 0; padding: 0 }
+  li { display: flex; height: 20px }
+  .label { width: 80px }
+  button, a { display: block; height: 20px; font: inherit }
+  button { width: 70px; background: #eee }
+  a { width: 140px }
+  .done { text-decoration: line-through; color: gray }
+"
+|     "
+"
+|   <body>
+|     <button>
+|       id="add"
+|       onclick="addItem()"
+|       "Add"
+|     "
+"
+|     <div>
+|       id="counter"
+|       "2 left"
+|     "
+"
+|     <a>
+|       href="basic.html"
+|       id="blocked"
+|       "Stay here"
+|     "
+"
+|     <ul>
+|       id="items"
+|       "
+  "
+|       <li>
+|         <span>
+|           class="label"
+|           "Item 1"
+|         <button>
+|           "done"
+|         <button>
+|           "remove"
+|       "
+  "
+|       <li>
+|         <span>
+|           class="label"
+|           "Item 2"
+|         <button>
+|           "done"
+|         <button>
+|           "remove"
+|       "
+"
+|     "
+"
+|     <script>
+|       "
+const items = document.getElementById('items');
+const counter = document.getElementById('counter');
+let next = 3;
+
+function updateCount() {
+  counter.textContent = items.querySelectorAll('.label:not(.done)').length + ' left';
+}
+
+function wireItem(row) {
+  const [label, done, remove] = row.children;
+  done.addEventListener('click', () => {
+    label.classList.toggle('done');
+    updateCount();
+  });
+  remove.addEventListener('click', () => {
+    items.removeChild(row);
+    updateCount();
+  });
+}
+
+function addItem() {
+  const row = document.createElement('li');
+  const label = document.createElement('span');
+  label.classList.add('label');
+  label.textContent = 'Item ' + next++;
+  row.appendChild(label);
+  for (const action of ['done', 'remove']) {
+    const button = document.createElement('button');
+    button.textContent = action;
+    row.appendChild(button);
+  }
+  wireItem(row);
+  items.appendChild(row);
+  updateCount();
+}
+
+for (const row of items.children) wireItem(row);
+document.getElementById('blocked').addEventListener('click', event => {
+  event.preventDefault();
+  console.log('link prevented');
+});
+"
+|     "
+"

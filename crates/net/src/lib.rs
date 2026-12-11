@@ -3,7 +3,8 @@
 mod diagnose;
 mod error;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ pub use error::{Code, Error};
 const MAX_REDIRECTS: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Response {
     /// The URL the body came from, after redirects.
     pub url: String,
@@ -36,6 +37,20 @@ pub struct Fetcher {
     roots: Option<Arc<Vec<Vec<u8>>>>,
     /// Hosts whose certificates are not checked: the user chose "Proceed".
     allowed: HashSet<String>,
+    local: Option<Arc<LocalOrigin>>,
+    /// Another process does the fetching: a renderer asks the browser, which owns the
+    /// network and its certificate policy (Chromium's network service).
+    remote: Option<Remote>,
+}
+
+/// Fetches for a [`Fetcher::remote`]: the URL, and whether it is the page itself.
+pub type Remote = Arc<dyn Fn(&str, bool) -> Result<Response, Error> + Send + Sync>;
+
+struct LocalOrigin {
+    origin: url::Origin,
+    root: std::path::PathBuf,
+    base: Url,
+    overrides: HashMap<&'static str, String>,
 }
 
 impl Default for Fetcher {
@@ -45,6 +60,35 @@ impl Default for Fetcher {
 }
 
 impl Fetcher {
+    /// Serve one HTTP origin from disk, with no network or file URL fallback.
+    pub fn local_origin(
+        origin: &str,
+        root: &Path,
+        overrides: HashMap<&'static str, String>,
+    ) -> Result<Self, Error> {
+        let origin = Url::parse(origin).map_err(|e| Error::new(Code::InvalidUrl, e.to_string()))?;
+        let root = root.canonicalize().map_err(|e| error::io_error(&e))?;
+        let base = Url::from_directory_path(&root)
+            .map_err(|()| Error::new(Code::InvalidUrl, "invalid local origin directory"))?;
+        Ok(Self {
+            local: Some(Arc::new(LocalOrigin {
+                origin: origin.origin(),
+                root,
+                base,
+                overrides,
+            })),
+            ..Self::default()
+        })
+    }
+
+    /// Send every fetch to `remote` instead of the network.
+    pub fn remote(remote: Remote) -> Self {
+        Self {
+            remote: Some(remote),
+            ..Self::default()
+        }
+    }
+
     /// Trust only `roots` (DER certificates) instead of Mozilla's set: for tests.
     pub fn with_roots(roots: Vec<Vec<u8>>) -> Self {
         Fetcher::build(Some(Arc::new(roots)))
@@ -79,6 +123,8 @@ impl Fetcher {
             unverified: agent(false),
             roots,
             allowed: HashSet::new(),
+            local: None,
+            remote: None,
         }
     }
 
@@ -92,10 +138,25 @@ impl Fetcher {
 
     /// Fetch `url`: `http(s)://` over the network, `file://` or a bare path from disk.
     pub fn fetch(&self, url: &str) -> Result<Response, Error> {
-        self.fetch_inner(url).map_err(|e| e.at(url))
+        match &self.remote {
+            Some(remote) => remote(url, false),
+            None => self.fetch_inner(url).map_err(|e| e.at(url)),
+        }
+    }
+
+    /// Fetch the document of a navigation: as [`Fetcher::fetch`], but a remote fetcher
+    /// tells the browser, which decides whether its certificate error may be bypassed.
+    pub fn fetch_document(&self, url: &str) -> Result<Response, Error> {
+        match &self.remote {
+            Some(remote) => remote(url, true),
+            None => self.fetch(url),
+        }
     }
 
     fn fetch_inner(&self, url: &str) -> Result<Response, Error> {
+        if let Some(local) = &self.local {
+            return local.fetch(url);
+        }
         let Ok(parsed) = Url::parse(url) else {
             return read_file(url, url); // a bare path
         };
@@ -163,6 +224,44 @@ impl Fetcher {
                 store
             }
         }
+    }
+}
+
+impl LocalOrigin {
+    fn fetch(&self, url: &str) -> Result<Response, Error> {
+        let parsed = Url::parse(url).map_err(|e| Error::new(Code::InvalidUrl, e.to_string()))?;
+        if parsed.origin() != self.origin || parsed.scheme() != "http" {
+            return Err(Error::new(
+                Code::InvalidUrl,
+                "outside the local HTTP origin",
+            ));
+        }
+        if let Some(body) = self.overrides.get(parsed.path()) {
+            return Ok(Response {
+                url: url.to_owned(),
+                status: 200,
+                body: body.as_bytes().to_vec(),
+                redirects: Vec::new(),
+            });
+        }
+        let mut file = self.base.clone();
+        file.set_path(&format!(
+            "{}{}",
+            self.base.path(),
+            parsed.path().trim_start_matches('/')
+        ));
+        let path = file
+            .to_file_path()
+            .map_err(|()| Error::new(Code::InvalidUrl, "invalid local resource path"))?
+            .canonicalize()
+            .map_err(|e| error::io_error(&e))?;
+        if !path.starts_with(&self.root) || !path.is_file() {
+            return Err(Error::new(
+                Code::FileNotFound,
+                "outside the local resource files",
+            ));
+        }
+        read_file(url, path)
     }
 }
 

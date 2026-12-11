@@ -1,0 +1,15 @@
+canvas rgb(255, 255, 255)
+rect 0,0 70x20 rgb(238, 238, 238)
+rect 80,60 70x20 rgb(238, 238, 238)
+rect 150,60 70x20 rgb(238, 238, 238)
+rect 80,80 70x20 rgb(238, 238, 238)
+rect 150,80 70x20 rgb(238, 238, 238)
+text 0,0 1 line(s) "Add"
+text 0,20 1 line(s) "2 left"
+text 0,40 1 line(s) "Stay here"
+text 0,60 1 line(s) "Item 1"
+text 80,60 1 line(s) "done"
+text 150,60 1 line(s) "remove"
+text 0,80 1 line(s) "Item 2"
+text 80,80 1 line(s) "done"
+text 150,80 1 line(s) "remove"

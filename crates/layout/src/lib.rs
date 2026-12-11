@@ -619,6 +619,37 @@ mod tests {
         (doc, root)
     }
 
+    #[test]
+    fn restyle_and_layout_follow_dom_mutations() {
+        let (mut doc, root) = page(
+            "<style>body { font: 20px Ahem } p { color: red }</style>\
+             <body id=body><div id=old><span id=old-child>old content</span></div>",
+        );
+        assert!(super::dump(&doc, &root).contains("old content"));
+        let body = doc.get_element_by_id("body").unwrap();
+        let old = doc.get_element_by_id("old").unwrap();
+        let old_child = doc.get_element_by_id("old-child").unwrap();
+        let paragraph = doc.create_element("p").unwrap();
+        let text = doc.create_text("new paragraph");
+        doc.append_child(paragraph, text).unwrap();
+        doc.append_child(body, paragraph).unwrap();
+        doc.remove_child(body, old).unwrap();
+
+        let sheets = style::author_sheets(&doc, |_| None);
+        let styles = style::compute(&doc, &sheets, &style::Device::default());
+        assert!(styles[paragraph].is_some());
+        assert!(styles[old].is_none());
+        assert!(styles[old_child].is_none());
+        let ahem = include_bytes!("../../../tests/fonts/Ahem.ttf").to_vec();
+        let mut fonts = super::fonts_from_data(vec![ahem]);
+        let root = super::layout(&doc, &styles, &mut fonts, (800.0, 600.0)).unwrap();
+        let dump = super::dump(&doc, &root);
+        assert!(dump.contains("<p>"), "{dump}");
+        assert!(dump.contains("new paragraph"), "{dump}");
+        assert!(!dump.contains("<div>"), "{dump}");
+        assert!(!dump.contains("old content"), "{dump}");
+    }
+
     fn paragraphs<'a>(
         doc: &dom::Document,
         fragment: &'a super::Fragment,

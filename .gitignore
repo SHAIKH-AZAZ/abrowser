@@ -1,2 +1,4 @@
 /target
+/tests/wpt/checkout
 *.actual.png
+/target-claude

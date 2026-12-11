@@ -27,6 +27,7 @@ pub use properties::{
     Visibility, WhiteSpace,
 };
 use properties::{INHERITED, Pending, Prop, SIDES, Unit, Value};
+pub use selector::{InvalidSelector, SelectorList};
 pub use sheet::Stylesheet;
 use sheet::{Declaration, Rule};
 

@@ -1,0 +1,23 @@
+| <html> 0,0 800x100
+|   <body> 0,0 800x100
+|     <button> 0,0 70x20
+|       line 0,0 30x20 "Add"
+|     <div> 0,20 800x20
+|       line 0,20 60x20 "2 left"
+|     <a> 0,40 140x20
+|       line 0,40 90x20 "Stay here"
+|     <ul> 0,60 800x40
+|       <li> 0,60 800x20
+|         <span> 0,60 80x20
+|           line 0,60 60x20 "Item 1"
+|         <button> 80,60 70x20
+|           line 80,60 40x20 "done"
+|         <button> 150,60 70x20
+|           line 150,60 60x20 "remove"
+|       <li> 0,80 800x20
+|         <span> 0,80 80x20
+|           line 0,80 60x20 "Item 2"
+|         <button> 80,80 70x20
+|           line 80,80 40x20 "done"
+|         <button> 150,80 70x20
+|           line 150,80 60x20 "remove"

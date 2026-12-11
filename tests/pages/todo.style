@@ -1,0 +1,62 @@
+| <html>
+|   display: block
+|   <head>
+|     display: none
+|     <meta>
+|       display: none
+|     <title>
+|       display: none
+|     <style>
+|       display: none
+|   <body>
+|     display: block
+|     font-family: Ahem, monospace
+|     font-size: 10px
+|     line-height: 20px
+|     <button>
+|       display: block
+|       background-color: rgb(238, 238, 238)
+|       width: 70px
+|       height: 20px
+|     <div>
+|       display: block
+|     <a>
+|       display: block
+|       color: rgb(0, 0, 238)
+|       text-decoration-line: underline
+|       width: 140px
+|       height: 20px
+|     <ul>
+|       display: block
+|       <li>
+|         display: flex
+|         height: 20px
+|         <span>
+|           width: 80px
+|         <button>
+|           display: block
+|           background-color: rgb(238, 238, 238)
+|           width: 70px
+|           height: 20px
+|         <button>
+|           display: block
+|           background-color: rgb(238, 238, 238)
+|           width: 70px
+|           height: 20px
+|       <li>
+|         display: flex
+|         height: 20px
+|         <span>
+|           width: 80px
+|         <button>
+|           display: block
+|           background-color: rgb(238, 238, 238)
+|           width: 70px
+|           height: 20px
+|         <button>
+|           display: block
+|           background-color: rgb(238, 238, 238)
+|           width: 70px
+|           height: 20px
+|     <script>
+|       display: none

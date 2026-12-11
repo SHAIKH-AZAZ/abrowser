@@ -7,4 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 dom = { path = "../dom" }
+net = { path = "../net" }
+style = { path = "../style" }
 v8 = "158.0.0"

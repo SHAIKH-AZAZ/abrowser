@@ -1,0 +1,19 @@
+<!doctype html>
+<style>
+  body { margin: 0; font: 10px/1 Ahem; }
+  p { margin: 0; }
+</style>
+<body>
+<p id="status">Initial</p>
+<script>
+  console.log("inline");
+  const added = document.createElement("p");
+  added.textContent = "Added";
+  document.body.appendChild(added);
+  Promise.resolve().then(() => console.log("microtask"));
+  setTimeout(() => {
+    document.getElementById("status").textContent = "Updated";
+    console.log("timer", performance.now());
+  }, 5);
+</script>
+</body>

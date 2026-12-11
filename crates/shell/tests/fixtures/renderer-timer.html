@@ -1,0 +1,12 @@
+<!doctype html>
+<title id="title">Timer</title>
+<body style="margin:0; font:10px/1 Ahem">
+<p id="text" style="margin:0">Waiting</p>
+<script>
+const started = performance.now();
+setTimeout(() => {
+    document.getElementById("text").textContent =
+        performance.now() - started >= 50 ? "Finished" : "Too soon";
+    document.getElementById("title").textContent = "Timer finished";
+}, 50);
+</script>

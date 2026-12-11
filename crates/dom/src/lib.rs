@@ -1,4 +1,4 @@
-//! blink/core/html/parser + core/dom: parse HTML into an arena DOM tree.
+//! blink/core/html/parser + core/dom: parse and mutate an arena DOM tree.
 //!
 //! html5ever runs the spec tokenizer and tree builder; [`Sink`] is our `TreeSink`,
 //! the equivalent of Blink's `HTMLConstructionSite`, building nodes into [`Document::nodes`].
@@ -10,13 +10,22 @@ use std::rc::Rc;
 
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
-use html5ever::{Attribute as ParsedAttribute, ExpandedName, QualName, ns, parse_document};
+use html5ever::{
+    Attribute as ParsedAttribute, ExpandedName, QualName, TokenizerResult, ns, parse_document,
+};
+
+mod mutation;
+
+pub use mutation::DomError;
 
 /// Index into [`Document::nodes`].
 pub type NodeId = usize;
 
 /// The document node is always `nodes[0]`.
 pub const DOCUMENT: NodeId = 0;
+
+/// How deep the parser nests elements, as in Blink.
+const MAX_PARSER_DEPTH: usize = 512;
 
 #[derive(Debug)]
 pub struct Node {
@@ -64,11 +73,34 @@ pub enum NodeData {
 pub struct Document {
     pub nodes: Vec<Node>,
     pub quirks_mode: QuirksMode,
+    version: u64,
+    sheets_version: u64,
 }
 
 /// Parse a whole HTML document.
 pub fn parse(html: &str) -> Document {
     parse_document(Sink::default(), Default::default()).one(html)
+}
+
+/// Pause at each script end tag so the host can run it against the partial tree.
+pub fn parse_with_scripts(
+    html: &str,
+    mut run: impl FnMut(&Rc<RefCell<Document>>, NodeId),
+) -> Rc<RefCell<Document>> {
+    let sink = Sink::default();
+    let doc = Rc::clone(&sink.doc);
+    let parser = parse_document(sink, Default::default());
+    parser.input_buffer.push_back(html.into());
+    loop {
+        match parser.tokenizer.feed(&parser.input_buffer) {
+            // TODO(spec): document.write needs an insertion point in the tokenizer input.
+            TokenizerResult::Script(node) => run(&doc, node.id),
+            TokenizerResult::Done => break,
+            TokenizerResult::EncodingIndicator(_) => {}
+        }
+    }
+    parser.tokenizer.end();
+    doc
 }
 
 impl Document {
@@ -83,6 +115,12 @@ impl Document {
     /// Local name, if `id` is an element.
     pub fn tag(&self, id: NodeId) -> Option<&str> {
         self.element(id).map(|(name, _)| &*name.local)
+    }
+
+    /// Whether an element belongs to the HTML namespace.
+    pub fn is_html_element(&self, id: NodeId) -> bool {
+        self.element(id)
+            .is_some_and(|(name, _)| name.ns == ns!(html))
     }
 
     /// Value of attribute `name` (no namespace) on element `id`.
@@ -193,6 +231,16 @@ impl Document {
         self.nodes.len() - 1
     }
 
+    /// Whether `node` is `other` or one of its ancestors.
+    fn is_inclusive_ancestor(&self, node: NodeId, other: NodeId) -> bool {
+        std::iter::successors(Some(other), |&n| self.nodes[n].parent).any(|n| n == node)
+    }
+
+    /// The number of ancestors `id` has.
+    fn depth(&self, id: NodeId) -> usize {
+        std::iter::successors(self.nodes[id].parent, |&n| self.nodes[n].parent).count()
+    }
+
     fn detach(&mut self, id: NodeId) {
         if let Some(parent) = self.nodes[id].parent.take() {
             self.nodes[parent].children.retain(|&c| c != id);
@@ -209,9 +257,27 @@ impl Document {
 
     /// Insert into `parent` before `before` (or at the end). Text merges into a preceding
     /// text node, as the spec's "insert a character" requires.
-    fn insert(&mut self, parent: NodeId, before: Option<NodeId>, child: NodeOrText<Handle>) {
+    fn insert(
+        &mut self,
+        mut parent: NodeId,
+        mut before: Option<NodeId>,
+        child: NodeOrText<Handle>,
+    ) {
         let id = match child {
             NodeOrText::AppendNode(handle) => {
+                // A script paused at `</script>` can move nodes the parser still holds;
+                // inserting a node into its own subtree would make a cycle. Blink ignores
+                // the insertion the same way.
+                if self.is_inclusive_ancestor(handle.id, parent) {
+                    return;
+                }
+                // Like Blink's kMaximumHTMLParserDOMTreeDepth: past the cap, elements
+                // become siblings instead of children. TODO(spec): script-built trees.
+                if self.depth(parent) >= MAX_PARSER_DEPTH
+                    && let Some(grandparent) = self.nodes[parent].parent
+                {
+                    (parent, before) = (grandparent, None);
+                }
                 self.detach(handle.id);
                 handle.id
             }
@@ -227,6 +293,10 @@ impl Document {
             }
         };
         let index = self.index_in(parent, before);
+        self.attach(parent, id, index);
+    }
+
+    fn attach(&mut self, parent: NodeId, id: NodeId, index: usize) {
         self.nodes[id].parent = Some(parent);
         self.nodes[parent].children.insert(index, id);
     }
@@ -247,7 +317,7 @@ impl Handle {
 }
 
 struct Sink {
-    doc: RefCell<Document>,
+    doc: Rc<RefCell<Document>>,
 }
 
 impl Default for Sink {
@@ -255,10 +325,12 @@ impl Default for Sink {
         let mut doc = Document {
             nodes: Vec::new(),
             quirks_mode: QuirksMode::NoQuirks,
+            version: 0,
+            sheets_version: 0,
         };
         doc.push(NodeData::Document);
         Sink {
-            doc: RefCell::new(doc),
+            doc: Rc::new(RefCell::new(doc)),
         }
     }
 }
@@ -269,7 +341,7 @@ impl TreeSink for Sink {
     type ElemName<'a> = ExpandedName<'a>;
 
     fn finish(self) -> Document {
-        self.doc.into_inner()
+        Rc::try_unwrap(self.doc).unwrap().into_inner()
     }
 
     // Browsers recover from parse errors silently; so do we.
@@ -371,9 +443,10 @@ impl TreeSink for Sink {
 
     fn append_before_sibling(&self, sibling: &Handle, new_node: NodeOrText<Handle>) {
         let mut doc = self.doc.borrow_mut();
-        let parent = doc.nodes[sibling.id]
-            .parent
-            .expect("append_before_sibling: sibling has no parent");
+        // A script may have removed the sibling the parser remembers.
+        let Some(parent) = doc.nodes[sibling.id].parent else {
+            return;
+        };
         doc.insert(parent, Some(sibling.id), new_node);
     }
 
@@ -397,9 +470,47 @@ impl TreeSink for Sink {
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
         let mut doc = self.doc.borrow_mut();
         let children = std::mem::take(&mut doc.nodes[node.id].children);
-        for &child in &children {
+        // A child that holds `new_parent` (moved there by a script) stays put: no cycles.
+        let (stay, moving): (Vec<_>, Vec<_>) = children
+            .into_iter()
+            .partition(|&child| doc.is_inclusive_ancestor(child, new_parent.id));
+        for &child in &moving {
             doc.nodes[child].parent = Some(new_parent.id);
         }
-        doc.nodes[new_parent.id].children.extend(children);
+        doc.nodes[node.id].children = stay;
+        doc.nodes[new_parent.id].children.extend(moving);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scripts_pause_with_the_partial_tree() {
+    let html = "<!doctype html><p id=before>Before</p><script>first</script>+                <p id=later>Later</p><script>second</script><p id=last>Last";
+    let mut scripts = Vec::new();
+    let doc = parse_with_scripts(html, |doc, script| {
+        let doc = doc.borrow_mut();
+        assert!(doc.get_element_by_id("before").is_some());
+        assert_eq!(
+            doc.get_element_by_id("later").is_some(),
+            !scripts.is_empty()
+        );
+        assert!(doc.get_element_by_id("last").is_none());
+        scripts.push(doc.text_content(script));
+    });
+    assert_eq!(scripts, ["first", "second"]);
+    assert_eq!(doc.borrow().dump(), parse(html).dump());
+}
+
+#[cfg(test)]
+#[test]
+fn parser_caps_tree_depth_like_blink() {
+    let html = "<div>".repeat(2000);
+    let doc = parse(&html);
+    let depth = (0..doc.nodes.len()).map(|id| doc.depth(id)).max().unwrap();
+    assert_eq!(depth, MAX_PARSER_DEPTH);
+    // Every div is kept: past the cap they become siblings.
+    let divs = (0..doc.nodes.len())
+        .filter(|&id| doc.tag(id) == Some("div"))
+        .count();
+    assert_eq!(divs, 2000);
 }

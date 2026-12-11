@@ -9,6 +9,25 @@ use dom::{DOCUMENT, Document, NodeId};
 
 type Result<T> = std::result::Result<T, ParseError<()>>;
 
+/// A selector list that could not be parsed by this engine.
+#[derive(Debug)]
+pub struct InvalidSelector;
+
+/// Selectors §3.1, limited to the selector syntax supported by style rules.
+pub struct SelectorList(Vec<Selector>);
+
+impl SelectorList {
+    pub fn parse(css: &str) -> std::result::Result<Self, InvalidSelector> {
+        parse_list(&mut Parser::new(css))
+            .map(Self)
+            .map_err(|_| InvalidSelector)
+    }
+
+    pub fn matches(&self, doc: &Document, el: NodeId) -> bool {
+        self.0.iter().any(|selector| selector.matches(doc, el))
+    }
+}
+
 /// One complex selector, e.g. `ul > li.item a`.
 #[derive(Debug, Clone)]
 pub struct Selector {
@@ -90,7 +109,10 @@ fn parse_complex(input: &mut Parser) -> Result<Selector> {
             let state = input.state();
             match input.next_including_whitespace().cloned() {
                 Err(_) => {
-                    let specificity = compounds.iter().map(Compound::specificity).sum();
+                    let specificity = compounds
+                        .iter()
+                        .map(Compound::specificity)
+                        .fold(0, u32::saturating_add);
                     return Ok(Selector {
                         compounds,
                         combinators,
@@ -242,8 +264,7 @@ impl Compound {
                 Simple::Is(_, true) => 0,
                 _ => 1 << 10,
             })
-            .sum::<u32>()
-            + types
+            .fold(types, u32::saturating_add)
     }
 
     fn matches(&self, doc: &Document, el: NodeId) -> bool {
@@ -287,7 +308,8 @@ impl Compound {
                     prev_elements(doc, el).filter(same).count()
                 };
                 // Is there an n >= 0 with a*n + b == position (1-based)?
-                let position = before as i32 + 1;
+                let position = before as i64 + 1;
+                let (a, b) = (i64::from(a), i64::from(b));
                 match a {
                     0 => position == b,
                     _ => (position - b) % a == 0 && (position - b) / a >= 0,

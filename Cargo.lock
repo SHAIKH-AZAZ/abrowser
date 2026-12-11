@@ -1401,6 +1401,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "serde",
  "ureq",
  "url",
  "webpki-roots",
@@ -2287,6 +2288,8 @@ name = "script"
 version = "0.1.0"
 dependencies = [
  "dom",
+ "net",
+ "style",
  "v8",
 ]
 
@@ -2354,6 +2357,7 @@ dependencies = [
  "layout",
  "net",
  "paint",
+ "script",
  "softbuffer",
  "style",
  "tiny-skia 0.12.0",

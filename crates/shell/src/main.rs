@@ -1,13 +1,16 @@
 //! chrome/browser: the window, URL bar and input handling, plus headless dump modes.
 
-mod page;
+mod renderer;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, SwashCache, Wrap};
 use layout::{FontSystem, Rect};
-use page::Page;
+use page::{Page, ScriptClock};
+use renderer::{FromRenderer, Renderer, ToRenderer};
+use shell::{page, wpt};
 use style::Rgba;
 use tiny_skia::Pixmap;
 use winit::application::ApplicationHandler;
@@ -21,20 +24,8 @@ const BAR: u32 = 36;
 const LINE_SCROLL: f32 = 40.0;
 const HEADLESS_VIEWPORT: (u32, u32) = (800, 600);
 
-const START_PAGE: &str = "<title>rustBrowser</title>
-<body style='font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 0 16px'>
-<h1>rustBrowser</h1>
-<p>A browser engine in Rust, built stage by stage after Chromium.</p>
-<p><a href='https://example.com'>example.com</a></p>
-<h3>Keys</h3>
-<p>Ctrl+L or click the bar: type a URL &middot; Enter: go &middot; Esc: cancel<br>
-Alt+Left: back &middot; Ctrl+R or F5: reload<br>
-Wheel, arrows, Page Up/Down, Space, Home, End: scroll</p>";
-
-struct PageLoaded {
-    request: u64,
-    page: Page,
-}
+/// Wake the window to drain renderer messages.
+struct PageLoaded;
 
 struct Shell {
     window: Option<Rc<Window>>,
@@ -42,37 +33,47 @@ struct Shell {
     fonts: FontSystem,
     cache: SwashCache,
     fetcher: net::Fetcher,
-    events: EventLoopProxy<PageLoaded>,
+    renderer: Renderer,
     request: u64,
     loading: Option<String>,
     initial_url: Option<String>,
-    page: Page,
+    url: String,
+    title: Option<String>,
+    display_list: Option<Arc<paint::DisplayList>>,
+    page_height: f32,
     history: Vec<String>,
     scroll: f32,
     /// The URL bar's text while the user types; `None` shows the page's URL.
     editing: Option<String>,
-    cursor: (f32, f32),
+    cursor: Option<(f32, f32)>,
     modifiers: ModifiersState,
 }
 
 impl Shell {
     fn new(events: EventLoopProxy<PageLoaded>, url: &str) -> Self {
         let fetcher = net::Fetcher::default();
+        let fonts = system_fonts();
+        let renderer = Renderer::spawn(fetcher.clone(), &fonts, move || {
+            let _ = events.send_event(PageLoaded);
+        });
         Shell {
             window: None,
             surface: None,
-            fonts: system_fonts(),
+            fonts,
             cache: SwashCache::new(),
-            page: load(&fetcher, "about:start"),
             fetcher,
-            events,
+            renderer,
             request: 0,
             loading: None,
-            initial_url: (url != "about:start").then(|| url.to_owned()),
+            initial_url: Some(url.to_owned()),
+            url: "about:start".to_owned(),
+            title: None,
+            display_list: None,
+            page_height: 0.0,
             history: Vec::new(),
             scroll: 0.0,
             editing: None,
-            cursor: (0.0, 0.0),
+            cursor: None,
             modifiers: ModifiersState::empty(),
         }
     }
@@ -80,17 +81,6 @@ impl Shell {
     fn navigate(&mut self, url: String) {
         self.history.push(self.current_url().to_owned());
         self.start_load(url);
-    }
-
-    /// A clicked link. On the certificate interstitial, "Proceed" accepts the certificate
-    /// error for the failing host, then reloads in place of the interstitial (the requested
-    /// URL, so its redirects run again).
-    fn follow(&mut self, link: String) {
-        let Some(failed) = self.page.proceed_target(&link).map(str::to_string) else {
-            return self.navigate(link);
-        };
-        self.fetcher.allow_invalid_certificate(&failed);
-        self.reload();
     }
 
     fn back(&mut self) {
@@ -104,44 +94,73 @@ impl Shell {
     }
 
     fn current_url(&self) -> &str {
-        self.loading.as_deref().unwrap_or(&self.page.url)
+        self.loading.as_deref().unwrap_or(&self.url)
     }
 
     fn start_load(&mut self, url: String) {
         self.request += 1;
-        let request = self.request;
-        let fetcher = self.fetcher.clone();
-        let events = self.events.clone();
-        let viewport = self.viewport();
-        // The worker has its own shaping caches and the same font IDs as the painter.
-        let locale = self.fonts.locale().to_owned();
-        let db = self.fonts.db().clone();
         self.loading = Some(url.clone());
         self.editing = None;
+        self.update_cursor(None);
         self.update_title();
         self.request_redraw();
-
-        std::thread::spawn(move || {
-            let mut page = load(&fetcher, &url);
-            if viewport.0 > 0.0 && viewport.1 > 0.0 {
-                let mut fonts = FontSystem::new_with_locale_and_db(locale, db);
-                layout::add_placeholder_font(&mut fonts);
-                page.layout(&mut fonts, viewport);
-                page.display_list();
-            }
-            let _ = events.send_event(PageLoaded { request, page });
+        self.renderer.send(ToRenderer::Navigate {
+            request: self.request,
+            url,
         });
     }
 
-    fn finish_load(&mut self, loaded: PageLoaded) {
-        if self.request != loaded.request || self.loading.is_none() {
-            return;
+    fn receive(&mut self) {
+        while let Ok((request, message)) = self.renderer.messages.try_recv() {
+            if request != self.request {
+                continue;
+            }
+            match message {
+                FromRenderer::Loaded {
+                    request,
+                    url,
+                    title,
+                } => {
+                    debug_assert_eq!(request, self.request);
+                    self.loading = None;
+                    self.url = url;
+                    self.title = title;
+                    self.display_list = None;
+                    self.page_height = 0.0;
+                    self.scroll = 0.0;
+                    self.update_title();
+                    self.request_redraw();
+                }
+                FromRenderer::Frame {
+                    display_list,
+                    height,
+                    title,
+                } => {
+                    self.display_list = display_list;
+                    self.page_height = height;
+                    self.title = title;
+                    self.clamp_scroll();
+                    self.update_title();
+                    self.request_redraw();
+                    self.send_hover();
+                }
+                FromRenderer::Navigate(url) => {
+                    if page::may_load(&self.url, &url) {
+                        self.navigate(url);
+                    } else {
+                        eprintln!("blocked: {} may not open {url}", self.url);
+                    }
+                }
+                FromRenderer::Proceed(failed) => {
+                    // Retry the original URL so redirects run again with the new host policy.
+                    self.fetcher.allow_invalid_certificate(&failed);
+                    self.renderer
+                        .send(ToRenderer::SetFetcher(self.fetcher.clone()));
+                    self.reload();
+                }
+                FromRenderer::Hover(link) => self.update_cursor(link.as_deref()),
+            }
         }
-        self.loading = None;
-        self.page = loaded.page;
-        self.scroll = 0.0;
-        self.update_title();
-        self.request_redraw();
     }
 
     fn update_title(&self) {
@@ -149,7 +168,7 @@ impl Shell {
             let title = if let Some(url) = &self.loading {
                 format!("Loading {url}…")
             } else {
-                self.page.title().unwrap_or_else(|| self.page.url.clone())
+                self.title.clone().unwrap_or_else(|| self.url.clone())
             };
             window.set_title(&format!("{title} - rustBrowser"));
         }
@@ -174,22 +193,42 @@ impl Shell {
         self.scroll += dy;
         self.clamp_scroll();
         self.request_redraw();
+        self.send_hover();
     }
 
     /// Keep the scroll position within the page (it may have shrunk on resize).
     fn clamp_scroll(&mut self) {
-        let max = (self.page.height() - self.viewport().1).max(0.0);
+        let max = (self.page_height - self.viewport().1).max(0.0);
         self.scroll = self.scroll.clamp(0.0, max);
     }
 
-    /// The link under the mouse, if any.
-    fn hovered_link(&self) -> Option<String> {
-        if self.loading.is_some() {
+    fn page_point(&self) -> Option<(f32, f32)> {
+        if self.loading.is_some() || self.display_list.is_none() {
             return None;
         }
-        let (x, y) = self.cursor;
-        let page_y = y - BAR as f32 + self.scroll;
-        (page_y >= self.scroll).then(|| self.page.link_at(x, page_y))?
+        let (x, y) = self.cursor?;
+        (y >= BAR as f32).then_some((x, y - BAR as f32 + self.scroll))
+    }
+
+    fn send_hover(&self) {
+        if let Some((x, y)) = self.page_point() {
+            self.renderer.send(ToRenderer::Hover { x, y });
+        } else {
+            self.update_cursor(None);
+        }
+    }
+
+    fn update_cursor(&self, link: Option<&str>) {
+        if let Some(window) = &self.window {
+            let icon = if self.cursor.is_some_and(|(_, y)| y < BAR as f32) {
+                CursorIcon::Text
+            } else if link.is_some() && self.page_point().is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+            window.set_cursor(icon);
+        }
     }
 
     fn redraw(&mut self) {
@@ -202,12 +241,8 @@ impl Shell {
         else {
             return; // minimised
         };
-        let viewport = self.viewport();
-        self.page.layout(&mut self.fonts, viewport);
-        self.clamp_scroll();
-
         let mut pixmap = Pixmap::new(size.width, size.height).expect("non-zero size");
-        if let Some(list) = self.page.display_list() {
+        if let Some(list) = &self.display_list {
             let origin = (0.0, BAR as f32 - self.scroll);
             paint::raster(list, &mut pixmap, &mut self.fonts, &mut self.cache, origin);
         } else {
@@ -261,7 +296,7 @@ impl Shell {
             .editing
             .as_deref()
             .or(self.loading.as_deref())
-            .unwrap_or(&self.page.url);
+            .unwrap_or(&self.url);
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(14.0, 20.0));
         buffer.set_size(Some(width - 40.0), Some(20.0));
         buffer.set_wrap(Wrap::None);
@@ -324,8 +359,8 @@ impl Shell {
 }
 
 impl ApplicationHandler<PageLoaded> for Shell {
-    fn user_event(&mut self, _: &ActiveEventLoop, event: PageLoaded) {
-        self.finish_load(event);
+    fn user_event(&mut self, _: &ActiveEventLoop, _: PageLoaded) {
+        self.receive();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -335,6 +370,7 @@ impl ApplicationHandler<PageLoaded> for Shell {
         self.surface =
             Some(softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface"));
         self.window = Some(window);
+        self.renderer.send(ToRenderer::Resize(self.viewport()));
         if let Some(url) = self.initial_url.take() {
             self.start_load(url);
         } else {
@@ -345,7 +381,11 @@ impl ApplicationHandler<PageLoaded> for Shell {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_) => self.request_redraw(),
+            WindowEvent::Resized(_) => {
+                self.renderer.send(ToRenderer::Resize(self.viewport()));
+                self.clamp_scroll();
+                self.request_redraw();
+            }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::MouseWheel { delta, .. } => self.scroll_by(match delta {
@@ -353,28 +393,29 @@ impl ApplicationHandler<PageLoaded> for Shell {
                 MouseScrollDelta::PixelDelta(px) => -px.y as f32,
             }),
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32, position.y as f32);
-                let icon = match self.hovered_link() {
-                    Some(_) => CursorIcon::Pointer,
-                    None if self.cursor.1 < BAR as f32 => CursorIcon::Text,
-                    None => CursorIcon::Default,
-                };
-                if let Some(window) = &self.window {
-                    window.set_cursor(icon);
-                }
+                self.cursor = Some((position.x as f32, position.y as f32));
+                self.send_hover();
             }
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.cursor.1 < BAR as f32 {
+                if self.cursor.is_some_and(|(_, y)| y < BAR as f32) {
                     self.editing = Some(String::new());
                     self.request_redraw();
-                } else if let Some(url) = self.hovered_link() {
-                    self.follow(url);
-                } else if self.editing.take().is_some() {
-                    self.request_redraw();
+                } else {
+                    if let Some((x, y)) = self.page_point() {
+                        self.renderer.send(ToRenderer::Click {
+                            x,
+                            y,
+                            scroll_y: self.scroll,
+                        });
+                    }
+                    if self.editing.take().is_some() {
+                        self.request_redraw();
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -387,10 +428,12 @@ impl ApplicationHandler<PageLoaded> for Shell {
 
 const USAGE: &str = "usage:
   rustbrowser [url or path]                    open a window
-  rustbrowser --dump-dom|--dump-style|--dump-layout|--dump-paint <url>
+  rustbrowser --dump-dom|--dump-style|--dump-layout|--dump-paint|--dump-console <url>
   rustbrowser --dump-net <url>                 DNS, TCP, TLS, certificate, HTTP steps
   rustbrowser --screenshot <url> <out.png>     render 800x600 headless
+  rustbrowser --click <url> <x> <y> [<x> <y> ...]  click and dump the final layout
   rustbrowser --link-at <url> <x> <y>          the link a click at page point (x, y) follows
+  rustbrowser --wpt <checkout> [<path prefix> ...] [--update]
   --size <W>x<H> before a dump or screenshot sets the viewport (default 800x600)";
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -411,24 +454,22 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
         [url] if !url.starts_with("--") => run(&page::fixup_url(url)),
+        ["--wpt", checkout, rest @ ..] if !checkout.starts_with("--") => {
+            wpt::stage(std::path::Path::new(checkout), rest)
+        }
         [stage, url, rest @ ..] => headless(stage, url, rest, size),
         _ => Err(USAGE.into()),
-    }
-}
-
-/// Load a URL, including the built-in start page.
-fn load(fetcher: &net::Fetcher, url: &str) -> Page {
-    match url {
-        "about:start" => Page::from_html(fetcher, url, START_PAGE),
-        _ => Page::load(fetcher, url),
     }
 }
 
 fn run(url: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let events = EventLoop::<PageLoaded>::with_user_event().build()?;
     let mut shell = Shell::new(events.create_proxy(), url);
-    events.run_app(&mut shell)?;
-    Ok(())
+    let result = events.run_app(&mut shell);
+    drop(shell.surface);
+    drop(shell.window);
+    shell.renderer.detach();
+    Ok(result?)
 }
 
 /// The dump and screenshot modes: one page, no window.
@@ -443,26 +484,66 @@ fn headless(
         print!("{}", net::diagnose(&fetcher, url));
         return Ok(());
     }
+    let clicks = if stage == "--click" {
+        let (points, rest) = rest.as_chunks::<2>();
+        if points.is_empty() || !rest.is_empty() {
+            return Err(USAGE.into());
+        }
+        points
+            .iter()
+            .map(|&[x, y]| {
+                let x: f32 = x.parse()?;
+                let y: f32 = y.parse()?;
+                if !x.is_finite() || !y.is_finite() {
+                    return Err("click coordinates must be finite".into());
+                }
+                Ok((x, y))
+            })
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?
+    } else {
+        Vec::new()
+    };
     // A screenshot shows the error page, as the window would; dumps report the error.
-    let mut page = match stage {
-        "--screenshot" => Page::load(&fetcher, url),
-        _ => Page::fetch(&fetcher, url)?,
+    let mut page = match (stage, url) {
+        (_, "about:start") | ("--screenshot", _) => Page::load(&fetcher, url, ScriptClock::Virtual),
+        _ => Page::fetch(&fetcher, url, ScriptClock::Virtual)?,
     };
     let mut fonts = system_fonts();
     let viewport = (size.0 as f32, size.1 as f32);
-    page.layout(&mut fonts, viewport);
-    let root = page.root.as_ref();
+    for point in clicks {
+        let link = page.click_at(&mut fonts, viewport, point, 0.0);
+        page.drain_tasks();
+        if let Some(link) = link {
+            print_console_stderr(&mut page);
+            page = Page::load(&fetcher, &link, ScriptClock::Virtual);
+        }
+    }
+    if stage == "--click" {
+        print_console_stderr(&mut page);
+    }
+    page.update_rendering(&mut fonts, viewport);
     match (stage, rest) {
-        ("--dump-dom", []) => print!("{}", page.doc.dump()),
-        ("--dump-style", []) => print!("{}", style::dump(&page.doc, &page.styles)),
-        ("--dump-layout", []) => print!(
+        ("--dump-dom", []) => print!("{}", page.doc.borrow().dump()),
+        ("--dump-style", []) => print!("{}", style::dump(&page.doc.borrow(), &page.data.styles)),
+        ("--dump-layout", []) | ("--click", _) => print!(
             "{}",
-            root.map_or_else(String::new, |r| layout::dump(&page.doc, r))
+            page.data
+                .root
+                .as_ref()
+                .map_or_else(String::new, |r| layout::dump(&page.doc.borrow(), r))
         ),
+        ("--dump-console", []) => {
+            if let Some(runtime) = &mut page.runtime {
+                for line in runtime.take_console() {
+                    println!("{line}");
+                }
+            }
+        }
         ("--dump-paint", []) => {
             print!(
                 "{}",
-                page.display_list().map_or_else(String::new, paint::dump)
+                page.display_list()
+                    .map_or_else(String::new, |list| paint::dump(list))
             );
         }
         ("--link-at", [x, y]) => {
@@ -471,11 +552,12 @@ fn headless(
                 .display_list()
                 .and_then(|list| paint::hit_test(list, x, y));
             let element = hit.map_or("nothing".into(), |n| {
-                let tag = page.doc.tag(n).unwrap_or("#text");
-                let class = page.doc.attr(n, "class").unwrap_or_default();
+                let doc = page.doc.borrow();
+                let tag = doc.tag(n).unwrap_or("#text");
+                let class = doc.attr(n, "class").unwrap_or_default();
                 format!("<{tag} class={class:?}>")
             });
-            let link = page.link_at(x, y);
+            let link = page.link_at(&mut fonts, viewport, x, y);
             println!("{} (hit {element})", link.as_deref().unwrap_or("(none)"));
         }
         ("--screenshot", [out]) => {
@@ -491,6 +573,14 @@ fn headless(
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+fn print_console_stderr(page: &mut Page) {
+    if let Some(runtime) = &mut page.runtime {
+        for line in runtime.take_console() {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// System fonts, with the CSS generic families mapped as fontconfig maps them.
